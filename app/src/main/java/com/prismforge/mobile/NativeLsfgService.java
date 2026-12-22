@@ -148,7 +148,7 @@ public final class NativeLsfgService extends Service {
                         lastOverloadNoticeMs = overloadNow;
                         NativeLsfgStats.note(String.format(java.util.Locale.ROOT,
                             "CAPACITY_LIMIT: wall=%.2fms > 16.67ms/frame, queue=%.2fms, post=%.1fFPS; " +
-                            "native queue stays 2 (binary requires >=2)",
+                            "capture admission queue=1; stale inputs are replaced by the newest frame",
                             load.wallMs, load.queueMs, load.postedFps));
                     }
                     // Thermal status changes much more slowly than frame stats.
