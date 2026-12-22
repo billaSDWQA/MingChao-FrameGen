@@ -33,9 +33,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p docs/upstream
+          mkdir -p docs/upstream upstream/MotionStride
           cp /tmp/upstream/MotionStride/README.md docs/upstream/MOTIONSTRIDE_README.md
-          rsync -a --exclude='.git' --exclude='.cg' --exclude='README.md' /tmp/upstream/MotionStride/ ./
+          rsync -a --exclude='.git' --exclude='.cg' /tmp/upstream/MotionStride/.github/ upstream/MotionStride/.github/
+          rsync -a --exclude='.git' --exclude='.cg' --exclude='.github' --exclude='README.md' /tmp/upstream/MotionStride/ ./
           cp /tmp/upstream/MotionStride/LICENSES/LSFG_Android_App_LICENSE.txt LICENSE
           {
             echo "# Imported source snapshots"
