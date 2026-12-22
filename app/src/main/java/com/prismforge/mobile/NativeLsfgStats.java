@@ -120,7 +120,7 @@ public final class NativeLsfgStats {
         lastDetailedPollMs = 0;
         deviceSample=null; timelineCount=timelineHead=0;
         Arrays.fill(timeline,null);
-        note("MotionStride Native LSFG 1.9.19 Performance Monitor; " + width + "x" + height);
+        note("MotionStride Native LSFG 1.9.27 Performance Monitor; " + width + "x" + height);
     }
     public static synchronized void setMode(String s) { mode=s;note("Profil: "+s); }
     public static final class LoadSnapshot {
@@ -267,7 +267,7 @@ public final class NativeLsfgStats {
         return out.toString();
     }
     public static synchronized String export() {
-        return "MotionStride 1.9.19 Native LSFG\nAndroid " + Build.VERSION.RELEASE + " SDK "+Build.VERSION.SDK_INT+
+        return "MotionStride 1.9.27 Native LSFG\nAndroid " + Build.VERSION.RELEASE + " SDK "+Build.VERSION.SDK_INT+
             "\nDevice "+Build.MANUFACTURER+" "+Build.MODEL+"\n"+summary()+"\n"+log+exportTimeline();
     }
 }

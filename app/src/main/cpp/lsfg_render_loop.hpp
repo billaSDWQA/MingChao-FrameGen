@@ -102,7 +102,7 @@ void setOutputSurface(ANativeWindow *win, uint32_t w, uint32_t h);
 struct CapturedImageLease;
 // Transfers the Android Image into the native queue. The ImageReader slot is
 // returned only after the copying / framegen / WSI GPU work that uses it retires.
-std::shared_ptr<CapturedImageLease> makeCapturedImageLease(JNIEnv *env, jobject image);
+std::shared_ptr<CapturedImageLease> makeCapturedImageLease(JNIEnv *env, jobject image, int producerFenceFd = -1);
 void pushFrame(AHardwareBuffer *ahb, int64_t timestampNs,
                std::shared_ptr<CapturedImageLease> lease = {},
                uint32_t suppliedCaptureHash = 0u);

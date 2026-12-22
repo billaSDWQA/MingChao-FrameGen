@@ -51,8 +51,8 @@ android {
         // can use without recording the whole display.
         minSdk = 34
         targetSdk = 36
-        versionCode = 39
-        versionName = "1.9.19-aligned-dashboard"
+        versionCode = 48
+        versionName = "1.9.28-async-producer-fence"
         buildConfigField("boolean", "DIRECT_AHB_EXPERIMENT", directAhbExperiment.toString())
         ndk { abiFilters += listOf("arm64-v8a") }
         if (rebuildNative) {

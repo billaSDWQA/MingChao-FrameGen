@@ -2,12 +2,18 @@
 #include <cassert>
 int main() {
     using lsfg_android::shouldSoftwarePaceOutput;
-    assert(!shouldSoftwarePaceOutput(120, 8'333'333, true)); // 120 on 120 Hz WSI
-    assert(!shouldSoftwarePaceOutput(60, 16'666'666, true)); // 60 on 60 Hz WSI
-    assert( shouldSoftwarePaceOutput(90, 8'333'333, true)); // lower user cap
-    assert( shouldSoftwarePaceOutput(120, 8'333'333, false)); // CPU fallback
-    assert( shouldSoftwarePaceOutput(120, 0, true)); // no refresh data
-    assert(!shouldSoftwarePaceOutput(0, 8'333'333, true)); // unlimited
-    assert(!shouldSoftwarePaceOutput(144, 8'333'333, true)); // cap above panel
+    using lsfg_android::wsiAdmissionLimit;
+    assert(!shouldSoftwarePaceOutput(120, 8'333'333, true));
+    assert(!shouldSoftwarePaceOutput(60, 16'666'666, true));
+    assert( shouldSoftwarePaceOutput(90, 8'333'333, true));
+    assert( shouldSoftwarePaceOutput(120, 8'333'333, false));
+    assert( shouldSoftwarePaceOutput(120, 0, true));
+    assert(!shouldSoftwarePaceOutput(0, 8'333'333, true));
+    assert(!shouldSoftwarePaceOutput(144, 8'333'333, true));
+    assert(wsiAdmissionLimit(5, 1) == 1);
+    assert(wsiAdmissionLimit(5, 2) == 2);
+    assert(wsiAdmissionLimit(3, 2) == 2);
+    assert(wsiAdmissionLimit(2, 2) == 1);
+    assert(wsiAdmissionLimit(1, 2) == 1);
     return 0;
 }

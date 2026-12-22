@@ -17,6 +17,7 @@
 #include <jni.h>
 
 #include <string>
+#include <unistd.h>
 
 namespace {
 
@@ -24,7 +25,7 @@ namespace {
 // ("lsfg-android 0.1.2") so logs and exported diagnostics prove that the APK
 // is running the desktop CMake build rather than silently packaging the old .so.
 constexpr const char *kVersion =
-    "lsfg-android 0.1.7-direct-ahb-import-cache-async-input-capture-admission";
+    "lsfg-android 0.1.9-direct-ahb-capture-admission-async-producer-fence";
 
 std::string jstring_to_std(JNIEnv *env, jstring s) {
     if (s == nullptr) {
@@ -205,14 +206,14 @@ Java_com_frameflow_s25_session_NativeBridge_pushFrameLeased(
     return JNI_TRUE;
 }
 
-// Fast direct-capture admission: Java already sampled the same 8x8 luma
-// signature, so avoid a second CPU lock on the ImageReader AHB.
+// Low-latency direct-capture admission: Java supplies a fixed-rate sentinel
+// and the duplicated producer sync_file FD; native does not CPU-map the AHB.
 extern "C" JNIEXPORT jboolean JNICALL
 Java_com_frameflow_s25_session_NativeBridge_pushFrameLeasedWithHash(
         JNIEnv *env, jobject /*thiz*/, jobject hardwareBuffer,
-        jobject image, jlong timestampNs, jint captureHash) {
-    if (!hardwareBuffer || !image) return JNI_FALSE;
-    auto lease = lsfg_android::makeCapturedImageLease(env, image);
+        jobject image, jlong timestampNs, jint captureHash, jint producerFenceFd) {
+    if (!hardwareBuffer || !image) { if (producerFenceFd >= 0) close(producerFenceFd); return JNI_FALSE; }
+    auto lease = lsfg_android::makeCapturedImageLease(env, image, static_cast<int>(producerFenceFd));
     if (!lease) return JNI_FALSE;
     auto *ahb = AHardwareBuffer_fromHardwareBuffer(env, hardwareBuffer);
     lsfg_android::pushFrame(ahb, static_cast<int64_t>(timestampNs),

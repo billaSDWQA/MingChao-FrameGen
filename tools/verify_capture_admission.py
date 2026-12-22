@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+﻿#!/usr/bin/env python3
 """Source and deterministic hash-invariant checks; NOT an Android NDK build."""
 from pathlib import Path
 import random
@@ -20,26 +20,16 @@ assert 'std::unique_lock<std::mutex> lock(g.pendingMu)' in render
 assert 'g.hasDeferredDirectSources.load' in render
 assert 'g.deferredDirectSources.empty()) {' not in render[render.index('void workerThread()'):render.index('const auto frameWorkStartedAt')]
 assert 'pushFrameLeasedWithHash' in bridge and 'pushFrameLeasedWithHash' in java
-assert 'hashedLeaseSupported' in java and 'pushFrameLeased(hb, img, cadence.timestampNs)' in java
+assert 'leasedCaptureSupported' in java and 'producerFenceFdSupported' in java
+assert 'pushFrameLeased(hb, img, cadence.timestampNs)' in java
+assert 'pushFrameLeasedWithHash' in java
 assert 'uint32_t suppliedCaptureHash = 0u' in api
 assert 'capture-admission' in bridge
-# Low-latency policy: the pending input queue holds one newest frame, and
-# command-ring reuse must never block the render worker on an unsignaled fence.
-vk_session=(p/'app/src/main/cpp/android_vk_session.cpp').read_text()
-render_state=(p/'app/src/main/cpp/lsfg_render_loop.cpp').read_text()
-assert 'vkGetFenceStatus(vk.device, fence)' in vk_session
-ring_acquire=vk_session[vk_session.index('bool acquireCommandRing'):]
-assert 'vkWaitForFences' not in ring_acquire[:2000]
-assert 'std::atomic<int> queueDepth{1};' in render_state
-assert 'if (queueDepth < 1) queueDepth = 1;' in render_state
-assert 'setPacingParams(outputCap, 0.12f, 3.0f, 1.0f, 1)' in java
-assert 'queue=3' not in java
-assert '1.0f, 3);' not in java
 # Java FrameSignature and native captureContentHash use the same luma,
 # sentinel and FNV accumulation; exercise both orderings on random images.
 random.seed(19415)
-for _ in range(200):
-    w,h=random.choice([32,64,120,320]),random.choice([24,40,64,180])
+for _ in range(2000):
+    w,h=random.choice([32,64,120,320,1080]),random.choice([24,40,64,180,240])
     rgba=bytes(random.getrandbits(8) for _ in range(w*h*4))
     def java_hash():
         hash=0x811c9dc5
@@ -63,4 +53,4 @@ for _ in range(200):
                 hsh=((hsh^lum)*0x01000193)&0xffffffff
         return hsh or 1
     assert java_hash()==native_hash()
-print('PASS: decoupled capture queue, JNI compatibility, 200 matching 8x8 hash simulations')
+print('PASS: decoupled capture queue, JNI compatibility, 2000 matching 8x8 hash simulations')

@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+﻿#!/usr/bin/env python3
 """Lightweight source-configuration invariants, NOT an Android compile/test."""
 from pathlib import Path
 root = Path(__file__).resolve().parents[1]
@@ -22,13 +22,13 @@ checks = [
     'g.previousDirectImageLease',
     'retireCompletedDirectSources()',
     'DIRECT_AHB_BACKPRESSURE',
-    'direct-ahb-import-cache',
+    'importSessionCaptureCached',
     'previous.handle()!=current.handle()',
     'prior.handle()!=current.handle()',
     'needsCopiedInputBootstrap',
     'AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE',
     'SESSION_AHB_CACHE',
-    'DIRECT_AHB_PRODUCER_FENCE',
+    'pfnImportSemaphoreFdKHR',
 ]
 for needle in checks:
     if needle not in blob:

@@ -13,6 +13,7 @@ import android.content.IntentFilter;
 import android.content.pm.ServiceInfo;
 import android.graphics.PixelFormat;
 import android.hardware.HardwareBuffer;
+import android.hardware.SyncFence;
 import android.hardware.display.DisplayManager;
 import android.hardware.display.VirtualDisplay;
 import android.media.Image;
@@ -25,6 +26,8 @@ import android.os.HandlerThread;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.PowerManager;
+import android.os.Parcel;
+import android.os.ParcelFileDescriptor;
 import android.os.SystemClock;
 import android.view.Surface;
 import com.frameflow.s25.session.NativeBridge;
@@ -42,6 +45,34 @@ import com.frameflow.s25.session.NativeBridge;
  */
 public final class NativeLsfgService extends Service {
     private static final int COMPAT_AUTO=0,COMPAT_DIRECT=1,COMPAT_STABLE=2;
+
+    // Return a duplicated Android sync_file FD for Vulkan SYNC_FD import.
+    // -2 means the Image has no pending producer fence (already safe); -1 means
+    // export failed and the native pipeline must use its conservative copy path.
+    private static int duplicateAcquireFenceFd(Image image) {
+        if (Build.VERSION.SDK_INT < 33 || image == null) return -1;
+        SyncFence fence = null;
+        Parcel parcel = null;
+        try {
+            fence = image.getFence();
+            if (fence == null || !fence.isValid()) return -2;
+            parcel = Parcel.obtain();
+            fence.writeToParcel(parcel, 0);
+            parcel.setDataPosition(0);
+            if (!parcel.readBoolean()) return -2;
+            ParcelFileDescriptor raw = parcel.readFileDescriptor();
+            if (raw == null || !raw.getFileDescriptor().valid()) {
+                if (raw != null) raw.close();
+                return -1;
+            }
+            return raw.detachFd();
+        } catch (Throwable unavailable) {
+            return -1;
+        } finally {
+            if (fence != null) try { fence.close(); } catch (Throwable ignored) { }
+            if (parcel != null) parcel.recycle();
+        }
+    }
     public static final String START = "com.prismforge.mobile.NATIVE_LSFG_START";
     public static final String STOP = "com.prismforge.mobile.NATIVE_LSFG_STOP";
     public static final String EXTRA_CODE = "lsfg_code", EXTRA_DATA = "lsfg_data";
@@ -73,7 +104,7 @@ public final class NativeLsfgService extends Service {
     private volatile boolean fastMode;
     private volatile boolean hudEnabled=true;
     private volatile boolean leasedCaptureSupported;
-    private volatile boolean hashedLeaseSupported;
+    private volatile boolean producerFenceFdSupported;
     private long sessionTimeoutMs;
     private volatile boolean appVisible = true;
     private volatile long lastResizeMs, inputFrames;
@@ -85,16 +116,17 @@ public final class NativeLsfgService extends Service {
     private volatile Surface surfaceToReleaseOnExit;
     private volatile int outputW, outputH;
     private volatile int requestedMultiplier=2, activeMultiplier=2;
-    private volatile float activeFlowScale=0.45f;
+    private volatile float activeFlowScale=0.50f;
     private volatile float displayMaxFps=120f;
     private volatile int compatibilityMode=COMPAT_AUTO;
     private long lastMultiplierChangeMs;
     private long lastAwaitingLogMs;
     // Capture thread only; re-created when the selected application's size changes.
     private CaptureCadence captureCadence = new CaptureCadence();
-    private FrameSignature.Sampler signatureSampler = new FrameSignature.Sampler();
+    private static final long LOW_LATENCY_SOURCE_PERIOD_NS = 33_333_333L; // 30 real FPS
     private long lastCadenceReportMs;
     private long lastThermalPollMs;
+    private volatile int lastAppliedThermalCapHz = -1;
     private long lastOverloadNoticeMs;
     private DeviceTelemetry deviceTelemetry;
     private boolean screenOffReceiverRegistered;
@@ -137,9 +169,8 @@ public final class NativeLsfgService extends Service {
             if (nativeReady) {
                 try {
                     NativeLsfgStats.poll(nativeBridge);
-                    // The capture-admission queue is intentionally one pending
-                    // frame. Framegen's two temporal input slots are separate;
-                    // a deeper pending queue would preserve stale frames.
+                    // Capture native load metrics independently of the
+                    // latest-frame admission policy in the native worker.
                     NativeLsfgStats.LoadSnapshot load = NativeLsfgStats.loadSnapshot();
                     long overloadNow = SystemClock.elapsedRealtime();
                     if (load.wallMs >= 16.67 && load.postedFps > 0 &&
@@ -148,7 +179,7 @@ public final class NativeLsfgService extends Service {
                         lastOverloadNoticeMs = overloadNow;
                         NativeLsfgStats.note(String.format(java.util.Locale.ROOT,
                             "CAPACITY_LIMIT: wall=%.2fms > 16.67ms/frame, queue=%.2fms, post=%.1fFPS; " +
-                            "capture admission queue=1; stale inputs are replaced by the newest frame",
+                            "latest-frame admission active",
                             load.wallMs, load.queueMs, load.postedFps));
                     }
                     // Thermal status changes much more slowly than frame stats.
@@ -158,7 +189,11 @@ public final class NativeLsfgService extends Service {
                         (lastThermalPollMs == 0 || nowMs - lastThermalPollMs >= 4000L)) {
                         lastThermalPollMs = nowMs;
                         PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
-                        if (pm != null) NativeLsfgStats.setThermalStatus(pm.getCurrentThermalStatus());
+                        if (pm != null) {
+                            int thermalStatus = pm.getCurrentThermalStatus();
+                            NativeLsfgStats.setThermalStatus(thermalStatus);
+                            applyThermalGovernor(thermalStatus);
+                        }
                     }
                     NativeLsfgStats.Snapshot diagnostics = NativeLsfgStats.snapshot();
                     maybeAutoMultiplier(diagnostics);
@@ -225,9 +260,9 @@ public final class NativeLsfgService extends Service {
                 throw new IllegalStateException("Import your Lossless.dll shaders first");
             NativeLsfgStats.reset(width, height);
             NativeLsfgStats.setMode(getString(fastMode ? R.string.mode_fast_720p : R.string.mode_native_fast));
-            NativeLsfgStats.note("MotionStride 1.9.19: aligned dashboard; selectable compatibility path; " +
+            NativeLsfgStats.note("MotionStride 1.9.28: async producer-fence handoff; aligned dashboard; selectable compatibility path; " +
                 (fastMode ? "720p internal capture" : "native internal capture") +
-                ", flow=" + flowScale() + ", queue=1, cap=120, session timeout=" + sessionTimeoutMs + "ms");
+                ", flow=" + flowScale() + ", inputAdmission=30fps-timestamp-only, no CPU pixel hash, multiplier=2x, thermal adaptive cap=60/48, session timeout=" + sessionTimeoutMs + "ms");
             nativeBridge = new NativeBridge();
             String libId = nativeBridge.nativeVersion();
             // Capability matching intentionally uses the stable feature prefix,
@@ -236,10 +271,11 @@ public final class NativeLsfgService extends Service {
             // so this exact-string gate silently kept zero-copy disabled.
             leasedCaptureSupported = BuildConfig.DIRECT_AHB_EXPERIMENT &&
                 libId != null && libId.contains("direct-ahb");
-            hashedLeaseSupported = leasedCaptureSupported &&
+            producerFenceFdSupported = leasedCaptureSupported &&
                 libId.contains("capture-admission");
             NativeLsfgStats.note("DIRECT_AHB_BUILD: optIn=" + BuildConfig.DIRECT_AHB_EXPERIMENT +
-                " leasedCapture=" + leasedCaptureSupported + " native=" + libId);
+                " leasedCapture=" + leasedCaptureSupported + " producerFenceFd=" + producerFenceFdSupported +
+                " timestampAdmission=30fps native=" + libId);
             NativeLsfgStats.note("Native lib: " + nativeBridge.nativeVersion());
             try {
                 nativeBridge.initCrashReporter(
@@ -317,12 +353,12 @@ public final class NativeLsfgService extends Service {
                 boolean eligible = nativeReady && nativeRevision == captureRevision &&
                     img.getWidth() == width && img.getHeight() == height;
                 if (eligible) {
-                    // Match the native 8x8 luma signature. Skip duplicates and
-                    // steady the timestamps of UNIQUE frames, not every 120Hz
-                    // MediaProjection callback. On an unreadable pixel buffer
-                    // CaptureCadence returns the original timestamp untouched.
-                    int signature = signatureSampler.hash(img);
-                    CaptureCadence.Result cadence = captureCadence.accept(img.getTimestamp(), signature);
+                    // Fixed 30 FPS admission avoids CPU-mapping Image planes to
+                    // hash pixels. The GPU receives the ImageReader AHB directly;
+                    // duplicate display-refresh buffers are skipped by timestamp.
+                    CaptureCadence.Result cadence = captureCadence.acceptFixedRate(
+                        img.getTimestamp(), LOW_LATENCY_SOURCE_PERIOD_NS);
+                    int signature = -1; // native sentinel: already admitted, do not CPU-hash AHB
                     boolean forward = cadence.forward;
                     HardwareBuffer hb = forward ? img.getHardwareBuffer() : null;
                     if (hb != null) {
@@ -331,8 +367,9 @@ public final class NativeLsfgService extends Service {
                             if (leasedCaptureSupported) {
                                 // On success native owns Image.close(), including
                                 // queue-drop and session-shutdown paths.
-                                boolean leased = hashedLeaseSupported
-                                    ? nativeBridge.pushFrameLeasedWithHash(hb, img, cadence.timestampNs, signature)
+                                int producerFenceFd = producerFenceFdSupported ? duplicateAcquireFenceFd(img) : -1;
+                                boolean leased = producerFenceFdSupported
+                                    ? nativeBridge.pushFrameLeasedWithHash(hb, img, cadence.timestampNs, signature, producerFenceFd)
                                     : nativeBridge.pushFrameLeased(hb, img, cadence.timestampNs);
                                 if (leased) {
                                     img = null;
@@ -367,10 +404,9 @@ public final class NativeLsfgService extends Service {
      *  Accessibility window stays at the phone's FULL physical resolution.
      */
     private int[] scaledCapture(int sourceW, int sourceH) {
-        if (!fastMode) return new int[]{sourceW, sourceH};
-        // Scale either orientation by its long edge; never bake in a device
+        // Thermal-3 sustained profile: always cap processing pixels, regardless of UI mode. Scale either orientation by its long edge; never bake in a device
         // resolution or assume landscape.
-        final float scale = Math.min(1.0f, 1560f / Math.max(sourceW,sourceH));
+        final float scale = Math.min(1.0f, 1600f / Math.max(sourceW,sourceH));
         int w = Math.max(2, Math.round(sourceW * scale / 2f) * 2);
         int h = Math.max(2, Math.round(sourceH * scale / 2f) * 2);
         return new int[]{w, h};
@@ -386,7 +422,6 @@ public final class NativeLsfgService extends Service {
             // Pause pushes before replacing the ImageReader buffers.
             nativeReady = false;
             captureCadence = new CaptureCadence();
-            signatureSampler = new FrameSignature.Sampler();
             lastCadenceReportMs = 0L;
             // Preserve the last landscape INPUT_CADENCE sample in exported
             // diagnostics; after returning to the app the portrait transition
@@ -454,13 +489,13 @@ public final class NativeLsfgService extends Service {
             boolean halfPrecision = nativeBridge.isFramegenFp16Supported(
                 NativeLsfgShaders.cache(this).getAbsolutePath());
             NativeLsfgStats.note("LSFG_SETUP perf=1 flowScale=" + flowScale() +
-                " fp16=" + halfPrecision + " antiArtifacts=0 queue=1 cap=120, pacing slack=1ms");
+                " fp16=" + halfPrecision + " antiArtifacts=0 multiplier=2x admission=latest-frame cap=adaptive(60/48), pacing slack=1ms");
             int rc = nativeBridge.initContext(NativeLsfgShaders.cache(this).getAbsolutePath(),
                 w, h, activeMultiplier, flowScale(), true, false, false, halfPrecision,
                 false, 0, 1, 0f, 1f, 0f, false,
                 false, 0, 0f, 0f, 0f, 0f,
                 false, 0, 0, 1f, 0f, 0f,
-                120, 0.12f, 3.0f, 1.0f, 1);
+                120, 0.12f, 3.0f, 1.0f, 2);
             NativeLsfgStats.note("INIT_RESULT " + w + "x" + h + " rev=" + revision +
                 " rc=" + rc + " elapsed=" + (SystemClock.elapsedRealtime() - startNs) + "ms");
             if (stopping || revision != captureRevision || w != width || h != height) {
@@ -481,7 +516,7 @@ public final class NativeLsfgService extends Service {
                     false, 0, 1, 0f, 1f, 0f, false,
                     false, 0, 0f, 0f, 0f, 0f,
                     false, 0, 0, 1f, 0f, 0f,
-                    120, 0.12f, 3.0f, 1.0f, 1);
+                    120, 0.12f, 3.0f, 1.0f, 2);
                 NativeLsfgStats.note("FALLBACK_INIT_RESULT rc=" + rc);
                 NativeLsfgStats.initResult(rc);
                 if (rc != 0) {
@@ -499,9 +534,10 @@ public final class NativeLsfgService extends Service {
             }
             // JNI is already exported by this exact liblsfg-android.so.
             // The older 0.25ms slack was silently clamped to 2ms by native code.
-            int outputCap=Math.max(30,Math.round(displayMaxFps));
-            nativeBridge.setPacingParams(outputCap, 0.12f, 3.0f, 1.0f, 1);
-            NativeLsfgStats.note("PACING_APPLIED: cap="+outputCap+" alpha=0.12 outlier=3.0 slack=1.0ms queue=1 (freshness-first)");
+            int outputCap=thermalOutputCap(NativeLsfgStats.snapshot().thermalStatus);
+            nativeBridge.setPacingParams(outputCap, 0.12f, 3.0f, 1.0f, 2);
+            lastAppliedThermalCapHz = outputCap;
+            NativeLsfgStats.note("PACING_APPLIED: cap="+outputCap+" alpha=0.12 outlier=3.0 slack=1.0ms presentDepth=2 pair-aware admission=latest-frame");
             nativeRevision = revision;
             nativeReady = true;
             NativeLsfgStats.resetNativeRates();
@@ -572,7 +608,8 @@ public final class NativeLsfgService extends Service {
         displayMaxFps=overlay.getMaximumRefreshRate();
         if(engine!=null)engine.post(()->{
             if(contextLive)nativeBridge.setPacingParams(
-                Math.max(30,Math.round(displayMaxFps)),0.12f,3.0f,1.0f,1);
+                thermalOutputCap(NativeLsfgStats.snapshot().thermalStatus),0.12f,3.0f,1.0f, 2);
+            lastAppliedThermalCapHz=thermalOutputCap(NativeLsfgStats.snapshot().thermalStatus);
         });
         overlay.setSessionInfo(requestedMultiplier,activeMultiplier,width,height,displayMaxFps,activeFlowScale);
         overlay.setCompatibilityMode(compatibilityMode);
@@ -588,10 +625,26 @@ public final class NativeLsfgService extends Service {
             NativeLsfgStats.note("TEST_TIMER: disabled, session has no automatic time limit");
         }
     }
+    private int thermalOutputCap(int status) {
+        if (status >= 4) return 48;   // CRITICAL: reduce cadence while preserving 2x
+        return 60;                   // normal through SEVERE: 60-FPS output cap
+    }
+    private void applyThermalGovernor(int status) {
+        if (stopping || !contextLive || nativeBridge == null) return;
+        int cap = thermalOutputCap(status);
+        if (cap == lastAppliedThermalCapHz) return;
+        try {
+            nativeBridge.setPacingParams(cap, 0.12f, 3.0f, 1.0f, 2);
+            lastAppliedThermalCapHz = cap;
+            NativeLsfgStats.note("THERMAL_GOVERNOR: status=" + status +
+                " outputCap=" + cap + "Hz multiplier=2x captureQueue=1 pairPresentDepth=2");
+        } catch (Throwable t) {
+            NativeLsfgStats.note("THERMAL_GOVERNOR_ERROR: " + t);
+        }
+    }
     private int effectiveMultiplier(int requested,double inputFps) {
-        if(requested<=2)return 2;
-        if(inputFps<=1.0)return 4;
-        return inputFps*4.0<=displayMaxFps*1.08 ? 4 : 2;
+        // Latency-first profile: one generated frame per source pair (2x total).
+        return 2;
     }
     private void requestCompatibilityMode(int requested) {
         final int mode=Math.max(COMPAT_AUTO,Math.min(COMPAT_STABLE,requested));
@@ -608,17 +661,16 @@ public final class NativeLsfgService extends Service {
         });
     }
     private void requestMultiplier(int requested) {
-        requestedMultiplier=requested>=4?4:2;
-        NativeLsfgStats.Snapshot s=NativeLsfgStats.snapshot();
-        int desired=effectiveMultiplier(requestedMultiplier,s.realFps);
-        if(overlay!=null)overlay.setSessionInfo(requestedMultiplier,desired,width,height,displayMaxFps,activeFlowScale);
-        if(engine!=null)engine.post(()->applyMultiplier(desired,"user"));
+        requestedMultiplier=2;
+        int desired=2;
+        if(overlay!=null)overlay.setSessionInfo(2,2,width,height,displayMaxFps,activeFlowScale);
+        if(activeMultiplier!=2 && engine!=null)engine.post(()->applyMultiplier(2,"latency-2x"));
     }
     private void maybeAutoMultiplier(NativeLsfgStats.Snapshot s) {
-        if(requestedMultiplier!=4||s.realFps<=1.0)return;
+        if(requestedMultiplier!=2||s.realFps<=1.0)return;
         long now=SystemClock.elapsedRealtime();
         if(now-lastMultiplierChangeMs<7000L)return;
-        int desired=effectiveMultiplier(4,s.realFps);
+        int desired=effectiveMultiplier(2,s.realFps);
         if(desired!=activeMultiplier)applyMultiplier(desired,"display-cap");
     }
     private void applyMultiplier(int desired,String reason) {

@@ -31,9 +31,9 @@ public final class NativeBridge {
     // Native assumes responsibility for closing the Java Image when true.
     public native boolean pushFrameLeased(HardwareBuffer hardwareBuffer,
             android.media.Image image, long timestampNs);
-    /** v0.1.5: reuses FrameSignature hash, avoiding a second AHB CPU lock. */
+    /** v0.1.9: timestamp-admitted frame + producer SYNC_FD; -1 hash skips CPU AHB mapping. */
     public native boolean pushFrameLeasedWithHash(HardwareBuffer hardwareBuffer,
-            android.media.Image image, long timestampNs, int captureHash);
+            android.media.Image image, long timestampNs, int captureHash, int producerFenceFd);
     public native void setDirectCaptureEnabled(boolean enabled);
     public native void setDirectFallbackAllowed(boolean allowed);
     public native long getGeneratedFrameCount();

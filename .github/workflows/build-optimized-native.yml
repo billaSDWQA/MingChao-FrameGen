@@ -1,0 +1,52 @@
+﻿name: Build PrismForge optimized ARM64 Vulkan
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout project
+        uses: actions/checkout@v4
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android platform, CMake and NDK for Linux x86_64
+        shell: bash
+        run: |
+          yes | sdkmanager --licenses || true
+          sdkmanager --install "platforms;android-36" "build-tools;36.0.0" "ndk;27.0.12077973" "cmake;3.22.1"
+
+      - name: Build APK with experimental native engine
+        shell: bash
+        run: |
+          chmod +x ./gradlew
+          ./gradlew --no-daemon --stacktrace :app:assembleDebug -PprismforgeNativeMode=cmake -PprismforgeDirectAhb=true
+
+      - name: Collect native output and debug APK
+        shell: bash
+        run: |
+          mkdir -p artifacts/native artifacts/apk
+          find app/build/intermediates/cxx -name liblsfg-android.so -type f -exec cp {} artifacts/native/ \;
+          cp "$ANDROID_HOME/ndk/27.0.12077973/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so" artifacts/native/
+          cp app/build/outputs/apk/debug/*.apk artifacts/apk/
+          test -s artifacts/native/liblsfg-android.so
+          test -n "$(find artifacts/apk -name '*.apk' -print -quit)"
+
+      - name: Downloadable debug APK + built ARM64 .so
+        uses: actions/upload-artifact@v4
+        with:
+          name: MotionStride-1.9.28-cmake-direct-ahb-manual
+          path: artifacts/
+          if-no-files-found: error

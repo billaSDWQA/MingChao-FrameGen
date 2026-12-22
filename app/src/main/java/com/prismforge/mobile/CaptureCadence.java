@@ -49,6 +49,41 @@ public final class CaptureCadence {
         return current;
     }
 
+    // Low-latency admission for a fixed 30 FPS source. This avoids mapping
+    // Image planes to CPU just to hash 64 pixels (which may wait on the
+    // producer fence). It forwards the newest image once per source interval.
+    public Result acceptFixedRate(long rawTimestampNs, long targetPeriodNs) {
+        if (rawTimestampNs <= 0 || targetPeriodNs <= 0) {
+            unavailable++;
+            lastRawNs = 0;
+            lastOutNs = 0;
+            stableSamples = 0;
+            return result(true, rawTimestampNs);
+        }
+        expectedPeriodNs = targetPeriodNs;
+        if (lastOutNs == 0 || rawTimestampNs <= lastOutNs) {
+            lastRawNs = rawTimestampNs;
+            lastOutNs = rawTimestampNs;
+            stableSamples = 1;
+            unique++;
+            return result(true, rawTimestampNs);
+        }
+        long delta = rawTimestampNs - lastOutNs;
+        if (delta < (targetPeriodNs * 9L) / 10L) {
+            duplicates++;
+            return result(false, rawTimestampNs);
+        }
+        rawIntervals[ringIndex] = delta;
+        outputIntervals[ringIndex] = delta;
+        ringIndex = (ringIndex + 1) % RING_SIZE;
+        ringCount = Math.min(RING_SIZE, ringCount + 1);
+        lastRawNs = rawTimestampNs;
+        lastOutNs = rawTimestampNs;
+        stableSamples++;
+        unique++;
+        return result(true, rawTimestampNs);
+    }
+
     public Result accept(long rawTimestampNs, int hash) {
         if (rawTimestampNs <= 0 || hash == 0) {
             unavailable++;

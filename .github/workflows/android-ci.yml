@@ -1,4 +1,4 @@
-name: Android build and source checks
+﻿name: Android build and source checks
 
 on:
   workflow_dispatch:
@@ -24,10 +24,12 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Verify capture admission and latency policy
-        run: python tools/verify_capture_admission.py
+      - name: Verify capture admission and direct AHB fence invariants
+        run: |
+          python tools/verify_capture_admission.py
+          python tools/verify_direct_ahb_source.py
 
-  android-debug:
+  phone-baseline:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -45,13 +47,13 @@ jobs:
           test -x "$SDKMANAGER"
           yes | "$SDKMANAGER" --licenses >/dev/null
           "$SDKMANAGER" "platform-tools" "platforms;android-36" "build-tools;36.0.0" "ndk;27.0.12077973" "cmake;3.22.1"
-      - name: Build native Vulkan library and debug APK
+      - name: Build phone-matched CMake + direct-AHB baseline
         run: |
           chmod +x ./gradlew
-          ./gradlew --no-daemon :app:assembleDebug -PprismforgeNativeMode=cmake -PprismforgeDirectAhb=true
-      - name: Upload debug APK
+          ./gradlew --no-daemon --stacktrace :app:assembleDebug -PprismforgeNativeMode=cmake -PprismforgeDirectAhb=true
+      - name: Upload 1.9.28 phone-baseline APK
         uses: actions/upload-artifact@v4
         with:
-          name: MingChao-FrameGen-debug
+          name: MotionStride-1.9.28-phone-baseline-cmake-direct-ahb
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error

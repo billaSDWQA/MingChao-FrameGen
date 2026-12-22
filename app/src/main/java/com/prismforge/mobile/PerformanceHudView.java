@@ -70,7 +70,6 @@ public final class PerformanceHudView extends View {
         float scale=Math.min(1f,Math.min(h/344f,w/420f));
         if(scale>0f){x/=scale;y/=scale;}
         if(x>=382&&y<=45)return ACTION_MINIMIZE;
-        if(x>=225&&x<365&&y<=45)return ACTION_MULTIPLIER;
         if(x>=365&&y>=57&&y<107)return ACTION_FPS;
         if(x>=365&&y>=107&&y<157)return ACTION_RESOURCES;
         if(x>=365&&y>=157&&y<207)return ACTION_INFO;
@@ -208,8 +207,8 @@ public final class PerformanceHudView extends View {
         text(raw,"MOTIONSTRIDE",left,25,14,WHITE,true);
         color(0xff1dcc63);raw.drawCircle(133,20,4,paint);text(raw,"STREAM / FRAMEGEN",142,24,8,MUTED,true);
         color(0xff10243a);raw.drawRoundRect(225,7,365,38,8,8,paint);
-        text(raw,s(R.string.hud_mode)+"  "+requestedMultiplier+"×"+(activeMultiplier!=requestedMultiplier?" → "+activeMultiplier+"× "+s(R.string.hud_auto):""),237,27,10,AQUA,true);
-        text(raw,"—",392,27,17,MUTED,true);
+        text(raw,"3x FIXED",237,27,10,AQUA,true);
+        // Fixed 3x mode is displayed on the left.
         if(s==null){text(raw,s(R.string.hud_starting),left,90,14,WHITE,true);raw.restore();return;}
         DeviceTelemetry.Sample d=s.device;
         sideButton(raw,57,0,page==0,AQUA);sideButton(raw,107,1,page==1,AQUA);sideButton(raw,157,2,page==2,AQUA);
@@ -221,21 +220,21 @@ public final class PerformanceHudView extends View {
             final float gl=35,gt=76,gw=315,gh=125;
             for(int i=0;i<=4;i++){float y=gt+gh*i/4f;color(0xff294054);raw.drawLine(gl,y,gl+gw,y,paint);text(raw,String.valueOf(120-30*i),8,y+3,7,MUTED,false);}
             path(raw,real,AQUA,gl,gt,gw,gh);path(raw,generated,AMBER,gl,gt,gw,gh);
-            text(raw,"● "+s(R.string.hud_game),95,216,8,AQUA,true);text(raw,"● POST",190,216,8,AMBER,true);
+            text(raw,"??"+s(R.string.hud_game),95,216,8,AQUA,true);text(raw,"??POST",190,216,8,AMBER,true);
             card(raw,10,230,177,280,s(R.string.hud_game_fps),number(s.realFps,1),AQUA);card(raw,184,230,357,280,"POST FPS",number(s.postedFps,1),AMBER);
             card(raw,10,287,177,337,"FRAME TIME",number(s.postP50Ms,1)+" ms",SKY);card(raw,184,287,357,337,s(R.string.hud_generated),number(s.generatedFps,1)+" FPS",AQUA);
         }else if(page==1){
             text(raw,s(R.string.hud_memory),left,59,13,WHITE,true);
-            card(raw,10,72,177,126,"CPU APP",d==null?"—":number(d.appCpuOneCorePct,0)+" %",AQUA);card(raw,184,72,357,126,"CPU RENDSZER",d==null?"—":number(d.systemCpuPct,0)+" %",SKY);
-            card(raw,10,134,177,188,"GPU BUSY",d==null?"—":number(d.gpuBusyPct,0)+" %",AMBER);card(raw,184,134,357,188,s(R.string.hud_thermal),String.valueOf(s.thermalStatus),s.thermalStatus>=3?WARN:AQUA);
-            card(raw,10,196,177,250,"APP PSS",d==null?"—":d.appPssMb+" MB",AQUA);card(raw,184,196,357,250,"GFX RAM",d==null?"—":d.graphicsMb+" MB",SKY);
+            card(raw,10,72,177,126,"CPU APP",d==null?"--":number(d.appCpuOneCorePct,0)+" %",AQUA);card(raw,184,72,357,126,"CPU SYSTEM",d==null?"--":number(d.systemCpuPct,0)+" %",SKY);
+            card(raw,10,134,177,188,"GPU BUSY",d==null?"--":number(d.gpuBusyPct,0)+" %",AMBER);card(raw,184,134,357,188,s(R.string.hud_thermal),String.valueOf(s.thermalStatus),s.thermalStatus>=3?WARN:AQUA);
+            card(raw,10,196,177,250,"APP PSS",d==null?"--":d.appPssMb+" MB",AQUA);card(raw,184,196,357,250,"GFX RAM",d==null?"--":d.graphicsMb+" MB",SKY);
             card(raw,10,258,177,318,"QUEUE",number(s.queueMs,1)+" ms",s.queueMs>16?WARN:AQUA);card(raw,184,258,357,318,"LATENCY",number(s.latencyMs,1)+" ms",AMBER);
         }else{
             text(raw,s(R.string.hud_diagnostics),left,59,13,WHITE,true);
             card(raw,10,72,177,126,"COPY / FG",number(s.copyMs,1)+" / "+number(s.presentMs,1)+" ms",AQUA);card(raw,184,72,357,126,"WAIT / BLIT",number(s.waitMs,1)+" / "+number(s.blitMs,1)+" ms",SKY);
             card(raw,10,134,177,188,"WALL",number(s.wallMs,1)+" ms",s.wallMs>16.7?WARN:AQUA);card(raw,184,134,357,188,"POST P95 / P99",number(s.postP95Ms,1)+" / "+number(s.postP99Ms,1),AMBER);
             card(raw,10,196,177,250,"INPUT JITTER",number(s.inputJitterP95,1)+" ms",AQUA);card(raw,184,196,357,250,s(R.string.hud_display),number(refreshRate,0)+" Hz",SKY);
-            card(raw,10,258,177,318,"FLOW SCALE","−   "+String.format(Locale.ROOT,"%.2f",flowScale)+"   +",AQUA);card(raw,184,258,357,318,s(R.string.hud_resolution),streamW+" × "+streamH,AMBER);
+            card(raw,10,258,177,318,"FLOW SCALE","??  "+String.format(Locale.ROOT,"%.2f",flowScale)+"   +",AQUA);card(raw,184,258,357,318,s(R.string.hud_resolution),streamW+" ? "+streamH,AMBER);
         }
         raw.restore();
     }
