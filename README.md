@@ -24,7 +24,8 @@
 1. 原生擷取待處理佇列從 3 格改為 1 格；這是等待中的來源佇列，不是 LSFG 用來計算運動的兩張歷史影格。
 2. Vulkan command-ring 重用不再等待最多 500 ms；使用 vkGetFenceStatus 非阻塞檢查，若該槽仍在 GPU 使用中就略過這次輸出。
 3. 加入 COMMAND_RING_BUSY 診斷訊息，避免只看 FPS 而不知道輸出被跳過。
-4. 加入靜態來源檢查，驗證佇列容量與非阻塞 fence 策略。
+4. 修正 JNI capability marker：Java 原本等待 nativeVersion() 含 capture-admission 才使用 pushFrameLeasedWithHash，但 native 版本字串漏掉該標記，導致額外 native AHB hash 路徑可能被使用；現在標記已對齊。
+5. 加入靜態來源檢查，驗證佇列容量、hash admission 與非阻塞 fence 策略。
 
 這些改動的目的是限制延遲累積，可能增加 GPU 忙碌時的丟幀；**尚未證明在 Xclipse 530 上一定更順或延遲一定下降**，需要先編譯，再做 A55 實測。
 
