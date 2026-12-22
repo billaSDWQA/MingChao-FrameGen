@@ -501,7 +501,7 @@ public final class NativeLsfgService extends Service {
             // The older 0.25ms slack was silently clamped to 2ms by native code.
             int outputCap=Math.max(30,Math.round(displayMaxFps));
             nativeBridge.setPacingParams(outputCap, 0.12f, 3.0f, 1.0f, 1);
-            NativeLsfgStats.note("PACING_APPLIED: cap="+outputCap+" alpha=0.12 outlier=3.0 slack=1.0ms queue=3");
+            NativeLsfgStats.note("PACING_APPLIED: cap="+outputCap+" alpha=0.12 outlier=3.0 slack=1.0ms queue=1 (freshness-first)");
             nativeRevision = revision;
             nativeReady = true;
             NativeLsfgStats.resetNativeRates();
