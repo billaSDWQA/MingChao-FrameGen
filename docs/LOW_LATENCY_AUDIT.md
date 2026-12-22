@@ -30,6 +30,14 @@ android_vk_session.cpp 的 acquireCommandRing() 原本使用 vkWaitForFences(...
 
 這會以丟棄部分輸出換取不阻塞 worker。必須在實機觀察 busy skip 次數、呈現 FPS、input age 與畫面連續性。
 
+### 3. JNI capability marker 不一致
+
+Java 只有在 nativeVersion() 包含 capture-admission 時，才會呼叫 pushFrameLeasedWithHash()。JNI 原本匯出的版本字串缺少這個標記，即使 native 函式已存在，hashedLeaseSupported 仍會是 false。
+
+結果是 Java 已經計算過 8x8 signature，native 卻可能再次對 AHardwareBuffer 執行 captureContentHash()。這可能引入不必要的 AHB lock / producer synchronization 工作。
+
+**已改：** nativeVersion() 加入 capture-admission 標記，讓 Java 與 JNI 的能力協商一致。需在實機 log 確認 hashedLeaseSupported=true，並比較 capture callback 耗時。
+
 ## 暫時不改的同步路徑
 
 ### Producer fence 最多等待 75 ms
