@@ -5,6 +5,7 @@
 
 #include <android/log.h>
 
+#include <atomic>
 #include <cstring>
 #include <vector>
 
