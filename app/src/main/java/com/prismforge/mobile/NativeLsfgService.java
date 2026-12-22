@@ -137,9 +137,9 @@ public final class NativeLsfgService extends Service {
             if (nativeReady) {
                 try {
                     NativeLsfgStats.poll(nativeBridge);
-                    // Capture native load metrics without trying to request an
-                    // unsupported queue depth. The shipped binary clamps its
-                    // queue to >=2; silently requesting 1 cannot improve pacing.
+                    // The capture-admission queue is intentionally one pending
+                    // frame. Framegen's two temporal input slots are separate;
+                    // a deeper pending queue would preserve stale frames.
                     NativeLsfgStats.LoadSnapshot load = NativeLsfgStats.loadSnapshot();
                     long overloadNow = SystemClock.elapsedRealtime();
                     if (load.wallMs >= 16.67 && load.postedFps > 0 &&
