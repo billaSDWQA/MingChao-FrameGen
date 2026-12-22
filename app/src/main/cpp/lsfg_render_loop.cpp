@@ -1337,8 +1337,9 @@ bool createSwapchain() {
 // Blit `src` AHB-backed VkImage to the next swapchain image and present.
 // Returns true on success. On VK_ERROR_OUT_OF_DATE_KHR or _SUBOPTIMAL_KHR the
 // swapchain is marked dirty; the caller's next blit will recreate it.
-bool blitOutputToSwapchain(const AhbImage &src, VkSemaphore frameReady = VK_NULL_HANDLE) {
+bool blitOutputToSwapchain(const AhbImage &src, VkSemaphore frameReady = VK_NULL_HANDLE, bool* admissionBusy = nullptr) {
     g.lastSubmittedBlitFence=VK_NULL_HANDLE;
+    if (admissionBusy != nullptr) *admissionBusy = false;
     // Note: Called with g.mu held from blitOutputToWindow.
     if (g.swap.swapchain == VK_NULL_HANDLE) return false;
     if (src.image == VK_NULL_HANDLE) return false;
@@ -1369,6 +1370,7 @@ bool blitOutputToSwapchain(const AhbImage &src, VkSemaphore frameReady = VK_NULL
                 LOGW("WSI_ADMISSION_BUSY: outstanding=%zu limit=%zu miss=%llu",
                      g.presentOutstanding, admissionLimit,
                      static_cast<unsigned long long>(miss));
+            if (admissionBusy != nullptr) *admissionBusy = true;
             return false;
         }
     }
@@ -2251,7 +2253,9 @@ bool createFramegenContext() {
 // GPU post-process (when enabled) runs into g.gpuPostImage via a compute
 // shader first, then THAT AHB goes through either path above.
 bool blitOutputToWindow(const AhbImage &out, bool allowGpuPost = true,
-                        VkSemaphore frameReady = VK_NULL_HANDLE) {
+                        VkSemaphore frameReady = VK_NULL_HANDLE,
+                        bool* admissionBusy = nullptr) {
+    if (admissionBusy != nullptr) *admissionBusy = false;
     if (g.outWindow == nullptr || out.ahb == nullptr) return false;
 
     if (allowGpuPost && gpuWantsPostLsfg()) {
@@ -2296,7 +2300,7 @@ bool blitOutputToWindow(const AhbImage &out, bool allowGpuPost = true,
             }
         }
         if (g.swap.swapchain != VK_NULL_HANDLE) {
-            if (blitOutputToSwapchain(out, frameReady)) return true;
+            if (blitOutputToSwapchain(out, frameReady, admissionBusy)) return true;
             // On OUT_OF_DATE we marked swap.outOfDate; next frame triggers
             // the recreate above. No need to fall through ??the missed frame
             // costs 16 ms at worst, and forcing a CPU lock now would conflict
@@ -2967,7 +2971,8 @@ void workerThread() {
             int64_t blitWorkNsThisFrame = 0;
             auto timedBlit = [&blitWorkNsThisFrame, &pendingFrame, &prof,
                               &lastOutputPostStartedAt](const AhbImage &out,
-                                                        VkSemaphore ready=VK_NULL_HANDLE) {
+                                                        VkSemaphore ready,
+                                                        bool* admissionBusy) {
                 const int capHz=g.targetFpsCapHz.load(std::memory_order_relaxed);
                 // Vulkan FIFO already enforces vsync and bounded backpressure.
                 // A second CPU-side 8.33 ms wait (for 120 Hz) serialized the
@@ -2989,7 +2994,7 @@ void workerThread() {
                 // here would add blit/present work on top of the frame period
                 // and turn a 120 Hz cap into roughly 112 Hz on this device.
                 lastOutputPostStartedAt=t0;
-                const bool posted=blitOutputToWindow(out,true,ready);
+                const bool posted=blitOutputToWindow(out,true,ready,admissionBusy);
                 const auto t1 = State::Clock::now();
                 blitWorkNsThisFrame += std::chrono::duration_cast<
                     std::chrono::nanoseconds>(t1 - t0).count();
@@ -3020,8 +3025,9 @@ void workerThread() {
             };
 
             auto timedBlitReal = [&]() {
-                if(!directCapture) return timedBlit(g.inSlot[newSlot]);
-                const bool posted=timedBlit(src);
+                if(!directCapture) return timedBlit(g.inSlot[newSlot],VK_NULL_HANDLE,nullptr);
+                bool wsiAdmissionBusy = false;
+                const bool posted=timedBlit(src,VK_NULL_HANDLE,&wsiAdmissionBusy);
                 const VkFence fence=g.lastSubmittedBlitFence;
                 if(posted && fence!=VK_NULL_HANDLE) {
                     g.deferredDirectSources[fence].push_back(
@@ -3037,6 +3043,18 @@ void workerThread() {
                     g.previousDirectImageLease = pendingFrame.imageLease;
                     src={};
                     ahb=nullptr;
+                } else if (wsiAdmissionBusy) {
+                    // A full WSI admission window is transient output backpressure,
+                    // not evidence that Direct AHB import/presentation is broken.
+                    // Framegen output semaphores have been consumed or retired by
+                    // the output loop before the real frame reaches this point.
+                    // Keep the current Image leased as the next dynamic input history.
+                    g.previousDirectImageLease = pendingFrame.imageLease;
+                    destroyAhbImage(g.vk,src);
+                    if(ahb!=nullptr) AHardwareBuffer_release(ahb);
+                    src={};
+                    ahb=nullptr;
+                    LOGW("DIRECT_AHB_OUTPUT_BACKPRESSURE: real-frame post skipped; Direct AHB remains enabled");
                 } else {
                     LOGW("DIRECT_AHB_PRESENT_DIAG posted=%d fence=%p srcImage=%p swapchain=%p",
                          posted ? 1 : 0, reinterpret_cast<void*>(fence),
@@ -3228,12 +3246,12 @@ void workerThread() {
                     // gap BEFORE the next blit instead.
                     VkSemaphore ready=outputIndex<externalPresent.outputs.size()
                         ?externalPresent.outputs[outputIndex]:VK_NULL_HANDLE;
-                    if(timedBlit(g.outputs[outputIndex],ready)) {
+                    if(timedBlit(g.outputs[outputIndex],ready,nullptr)) {
                         if(outputIndex<externalPresent.outputs.size())
                             externalPresent.outputs[outputIndex]=VK_NULL_HANDLE;
                     } else if(ready!=VK_NULL_HANDLE) {
                         fallBackAsyncOutputs(outputIndex);
-                        timedBlit(g.outputs[outputIndex]);
+                        timedBlit(g.outputs[outputIndex],VK_NULL_HANDLE,nullptr);
                     }
                     lastPostedAt = State::Clock::now();
                     deadline += step;
@@ -3251,12 +3269,12 @@ void workerThread() {
                 for(size_t outputIndex=0;outputIndex<g.outputs.size();++outputIndex) {
                     VkSemaphore ready=outputIndex<externalPresent.outputs.size()
                         ?externalPresent.outputs[outputIndex]:VK_NULL_HANDLE;
-                    if(timedBlit(g.outputs[outputIndex],ready)) {
+                    if(timedBlit(g.outputs[outputIndex],ready,nullptr)) {
                         if(outputIndex<externalPresent.outputs.size())
                             externalPresent.outputs[outputIndex]=VK_NULL_HANDLE;
                     } else if(ready!=VK_NULL_HANDLE) {
                         fallBackAsyncOutputs(outputIndex);
-                        timedBlit(g.outputs[outputIndex]);
+                        timedBlit(g.outputs[outputIndex],VK_NULL_HANDLE,nullptr);
                     }
                 }
                 timedBlitReal();

@@ -1,4 +1,4 @@
-﻿#!/usr/bin/env python3
+#!/usr/bin/env python3
 """Lightweight source-configuration invariants, NOT an Android compile/test."""
 from pathlib import Path
 root = Path(__file__).resolve().parents[1]
@@ -34,3 +34,12 @@ for needle in checks:
     if needle not in blob:
         raise AssertionError(f'missing invariant: {needle}')
 print(f'PASS: {len(checks)} source invariants (NOT NDK build or device testing)')
+# A WSI admission timeout is transient backpressure, not a Direct-AHB failure.
+render = next(v for k,v in files.items() if k.endswith('lsfg_render_loop.cpp'))
+assert 'bool* admissionBusy = nullptr' in render
+assert 'if (admissionBusy != nullptr) *admissionBusy = true;' in render
+busy=render.split('} else if (wsiAdmissionBusy) {',1)[1].split('} else {',1)[0]
+assert 'g.previousDirectImageLease = pendingFrame.imageLease;' in busy
+assert 'DIRECT_AHB_OUTPUT_BACKPRESSURE' in busy
+assert 'directCaptureAhbEnabled=false' not in busy
+print('PASS: WSI admission backpressure no longer disables Direct AHB')
