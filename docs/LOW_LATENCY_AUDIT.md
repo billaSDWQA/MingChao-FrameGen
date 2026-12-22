@@ -54,6 +54,16 @@ Direct AHB 需要保留 Image lease 到 GPU 消費完成，因此 maxImages 比�
 
 程式會在支援時優先使用 MAILBOX，否則使用 FIFO。FIFO 可能因 SurfaceFlinger latch 而增加延遲；A55 是否支援並實際採用 MAILBOX，必須由 log 確認，不能由程式碼的 fallback 設定推斷。
 
+## 建置驗證結果
+
+GitHub Actions Run #9 已成功完成：
+- NDK 27.0.12077973、CMake 3.22.1、JDK 17、Gradle 9.6.1。
+- CMake 成功編譯 arm64-v8a 原生 Vulkan library。
+- Gradle 成功完成 :app:assembleDebug。
+- Debug APK artifact 已上傳：[Run #9](https://github.com/billaSDWQA/MingChao-FrameGen/actions/runs/51034316805)。
+
+這是編譯驗證，不是 A55 裝置驗證。尚未在 SM-A5560 安裝或量測觸控到畫面的端到端延遲。
+
 ## 下一輪工作順序
 
 1. 先讓 Android CMake/Gradle CI 成功，確認程式碼可編譯。
