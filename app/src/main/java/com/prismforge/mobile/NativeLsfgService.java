@@ -123,7 +123,6 @@ public final class NativeLsfgService extends Service {
     private long lastAwaitingLogMs;
     // Capture thread only; re-created when the selected application's size changes.
     private CaptureCadence captureCadence = new CaptureCadence();
-    private static final long LOW_LATENCY_SOURCE_PERIOD_NS = 33_333_333L; // 30 real FPS
     private long lastCadenceReportMs;
     private long lastThermalPollMs;
     private volatile int lastAppliedThermalCapHz = -1;
@@ -262,7 +261,7 @@ public final class NativeLsfgService extends Service {
             NativeLsfgStats.setMode(getString(fastMode ? R.string.mode_fast_720p : R.string.mode_native_fast));
             NativeLsfgStats.note("MotionStride 1.9.28: async producer-fence handoff; aligned dashboard; selectable compatibility path; " +
                 (fastMode ? "720p internal capture" : "native internal capture") +
-                ", flow=" + flowScale() + ", inputAdmission=30fps-timestamp-only, no CPU pixel hash, multiplier=2x, thermal adaptive cap=60/48, session timeout=" + sessionTimeoutMs + "ms");
+                ", flow=" + flowScale() + ", inputAdmission=uncapped-latest-timestamp, no CPU pixel hash, multiplier=2x, thermal adaptive cap=60/48, session timeout=" + sessionTimeoutMs + "ms");
             nativeBridge = new NativeBridge();
             String libId = nativeBridge.nativeVersion();
             // Capability matching intentionally uses the stable feature prefix,
@@ -275,7 +274,7 @@ public final class NativeLsfgService extends Service {
                 libId.contains("capture-admission");
             NativeLsfgStats.note("DIRECT_AHB_BUILD: optIn=" + BuildConfig.DIRECT_AHB_EXPERIMENT +
                 " leasedCapture=" + leasedCaptureSupported + " producerFenceFd=" + producerFenceFdSupported +
-                " timestampAdmission=30fps native=" + libId);
+                " timestampAdmission=uncapped-latest native=" + libId);
             NativeLsfgStats.note("Native lib: " + nativeBridge.nativeVersion());
             try {
                 nativeBridge.initCrashReporter(
@@ -353,11 +352,10 @@ public final class NativeLsfgService extends Service {
                 boolean eligible = nativeReady && nativeRevision == captureRevision &&
                     img.getWidth() == width && img.getHeight() == height;
                 if (eligible) {
-                    // Fixed 30 FPS admission avoids CPU-mapping Image planes to
-                    // hash pixels. The GPU receives the ImageReader AHB directly;
-                    // duplicate display-refresh buffers are skipped by timestamp.
-                    CaptureCadence.Result cadence = captureCadence.acceptFixedRate(
-                        img.getTimestamp(), LOW_LATENCY_SOURCE_PERIOD_NS);
+                    // No source FPS cap: acquireLatestImage already drops stale backlog.
+                    // Forward every newer producer timestamp without CPU-mapping AHB pixels.
+                    CaptureCadence.Result cadence = captureCadence.acceptLatestTimestamp(
+                        img.getTimestamp());
                     int signature = -1; // native sentinel: already admitted, do not CPU-hash AHB
                     boolean forward = cadence.forward;
                     HardwareBuffer hb = forward ? img.getHardwareBuffer() : null;

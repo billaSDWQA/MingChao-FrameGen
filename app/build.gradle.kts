@@ -51,8 +51,8 @@ android {
         // can use without recording the whole display.
         minSdk = 34
         targetSdk = 36
-        versionCode = 48
-        versionName = "1.9.28-async-producer-fence"
+        versionCode = 49
+        versionName = "1.9.29-uncapped-capture"
         buildConfigField("boolean", "DIRECT_AHB_EXPERIMENT", directAhbExperiment.toString())
         ndk { abiFilters += listOf("arm64-v8a") }
         if (rebuildNative) {

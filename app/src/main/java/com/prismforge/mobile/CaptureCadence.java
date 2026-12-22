@@ -49,41 +49,45 @@ public final class CaptureCadence {
         return current;
     }
 
-    // Low-latency admission for a fixed 30 FPS source. This avoids mapping
-    // Image planes to CPU just to hash 64 pixels (which may wait on the
-    // producer fence). It forwards the newest image once per source interval.
-    public Result acceptFixedRate(long rawTimestampNs, long targetPeriodNs) {
-        if (rawTimestampNs <= 0 || targetPeriodNs <= 0) {
+    // Uncapped timestamp admission for ImageReader.acquireLatestImage().
+    // The ImageReader itself discards stale queued buffers; adding a second
+    // time-based gate here would discard valid game frames (e.g. 45/60 FPS).
+    // Keep original producer timestamps: do not synthesize frames or smooth
+    // the timeline, and never map AHB pixels on the capture hot path.
+    public Result acceptLatestTimestamp(long rawTimestampNs) {
+        if (rawTimestampNs <= 0) {
             unavailable++;
             lastRawNs = 0;
             lastOutNs = 0;
             stableSamples = 0;
             return result(true, rawTimestampNs);
         }
-        expectedPeriodNs = targetPeriodNs;
-        if (lastOutNs == 0 || rawTimestampNs <= lastOutNs) {
-            lastRawNs = rawTimestampNs;
-            lastOutNs = rawTimestampNs;
-            stableSamples = 1;
-            unique++;
-            return result(true, rawTimestampNs);
-        }
-        long delta = rawTimestampNs - lastOutNs;
-        if (delta < (targetPeriodNs * 9L) / 10L) {
+        if (lastRawNs != 0 && rawTimestampNs <= lastRawNs) {
+            // Preserve strictly increasing timestamps for the native history.
+            // Equal or regressing timestamps are invalid/repeated buffers only.
             duplicates++;
             return result(false, rawTimestampNs);
         }
-        rawIntervals[ringIndex] = delta;
-        outputIntervals[ringIndex] = delta;
-        ringIndex = (ringIndex + 1) % RING_SIZE;
-        ringCount = Math.min(RING_SIZE, ringCount + 1);
+        if (lastRawNs != 0) {
+            long delta = rawTimestampNs - lastRawNs;
+            if (delta > REBASE_GAP_NS) {
+                rebases++;
+                stableSamples = 0;
+            } else if (delta <= MAX_TRACK_NS) {
+                rawIntervals[ringIndex] = delta;
+                outputIntervals[ringIndex] = delta;
+                ringIndex = (ringIndex + 1) % RING_SIZE;
+                ringCount = Math.min(RING_SIZE, ringCount + 1);
+                expectedPeriodNs = stableSamples == 0
+                    ? delta : expectedPeriodNs * 0.90 + delta * 0.10;
+                stableSamples++;
+            }
+        }
         lastRawNs = rawTimestampNs;
         lastOutNs = rawTimestampNs;
-        stableSamples++;
         unique++;
         return result(true, rawTimestampNs);
     }
-
     public Result accept(long rawTimestampNs, int hash) {
         if (rawTimestampNs <= 0 || hash == 0) {
             unavailable++;
