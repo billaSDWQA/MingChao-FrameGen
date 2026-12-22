@@ -211,6 +211,7 @@ struct State {
         VkSwapchainKHR swapchain = VK_NULL_HANDLE;
         VkSemaphore renderSemaphore = VK_NULL_HANDLE;
         uint32_t imageIndex = 0;
+        State::Clock::time_point enqueuedAt{};
     };
     std::mutex presentMu;
     std::condition_variable presentCv;
@@ -943,8 +944,9 @@ constexpr bool kEnableWsiSwapchain = true;
 
 void presentThreadMain() {
     uint64_t timedPosts = 0;
-    uint64_t totalWaitNs = 0;
-    uint64_t maxWaitNs = 0;
+    uint64_t totalQueueNs = 0, maxQueueNs = 0;
+    uint64_t totalPaceNs = 0, maxPaceNs = 0;
+    uint64_t totalCallNs = 0, maxCallNs = 0;
     State::Clock::time_point nextPresentAt{};
     for (;;) {
         State::PresentJob job{};
@@ -957,14 +959,21 @@ void presentThreadMain() {
             job = g.presentJobs.front();
             g.presentJobs.pop_front();
         }
+        const auto dequeuedAt = State::Clock::now();
+        const uint64_t queueNs = job.enqueuedAt == State::Clock::time_point{} ? 0 :
+            static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                dequeuedAt - job.enqueuedAt).count());
+        totalQueueNs += queueNs;
+        maxQueueNs = std::max(maxQueueNs, queueNs);
+
         // The dedicated presentation thread owns output cadence. Capture and
         // framegen submit work as soon as it is ready; they never sleep merely
-        // to pace WSI. Keeping one absolute clock across jobs prevents each
-        // capture pair from choosing a new phase.
+        // to pace WSI. Keep queue wait separate from deliberate cadence wait.
         int64_t periodNs = g.vsyncPeriodNs.load(std::memory_order_relaxed);
         const int capHz = g.targetFpsCapHz.load(std::memory_order_relaxed);
         if (capHz > 0)
             periodNs = 1'000'000'000LL / static_cast<int64_t>(capHz);
+        const auto paceBegin = State::Clock::now();
         if (periodNs > 0) {
             const auto period = std::chrono::nanoseconds(periodNs);
             const auto now = State::Clock::now();
@@ -977,6 +986,11 @@ void presentThreadMain() {
                 std::this_thread::sleep_until(nextPresentAt);
             nextPresentAt += period;
         }
+        const uint64_t paceNs = static_cast<uint64_t>(std::chrono::duration_cast<
+            std::chrono::nanoseconds>(State::Clock::now() - paceBegin).count());
+        totalPaceNs += paceNs;
+        maxPaceNs = std::max(maxPaceNs, paceNs);
+
         const VkPresentInfoKHR pi{
             .sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR,
             .waitSemaphoreCount = 1,
@@ -989,8 +1003,8 @@ void presentThreadMain() {
         const VkResult result = g.vk.fn.vkQueuePresentKHR(g.vk.presentQueue, &pi);
         const uint64_t elapsed = static_cast<uint64_t>(std::chrono::duration_cast<
             std::chrono::nanoseconds>(State::Clock::now() - begin).count());
-        totalWaitNs += elapsed;
-        maxWaitNs = std::max(maxWaitNs, elapsed);
+        totalCallNs += elapsed;
+        maxCallNs = std::max(maxCallNs, elapsed);
         ++timedPosts;
         if (result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR) {
             recordOverlayPost();
@@ -1003,14 +1017,17 @@ void presentThreadMain() {
             std::lock_guard<std::mutex> lock(g.presentMu);
             if (g.presentOutstanding > 0) --g.presentOutstanding;
         }
-        // Wake a producer waiting at the pre-acquire admission gate.  The
-        // swapchain image is no longer queued behind an unsubmitted present.
         g.presentCv.notify_all();
         if (timedPosts == 120) {
-            LOGI("ASYNC_PRESENT_TIMING window=120 avg=%.2fms max=%.2fms pending=%zu",
-                 totalWaitNs / (1e6 * timedPosts), maxWaitNs / 1e6,
+            LOGI("ASYNC_PRESENT_TIMING window=120 queueAvg=%.2fms queueMax=%.2fms paceAvg=%.2fms paceMax=%.2fms callAvg=%.2fms callMax=%.2fms pending=%zu",
+                 totalQueueNs / (1e6 * timedPosts), maxQueueNs / 1e6,
+                 totalPaceNs / (1e6 * timedPosts), maxPaceNs / 1e6,
+                 totalCallNs / (1e6 * timedPosts), maxCallNs / 1e6,
                  [&] { std::lock_guard<std::mutex> lock(g.presentMu); return g.presentJobs.size(); }());
-            timedPosts = totalWaitNs = maxWaitNs = 0;
+            timedPosts = 0;
+            totalQueueNs = maxQueueNs = 0;
+            totalPaceNs = maxPaceNs = 0;
+            totalCallNs = maxCallNs = 0;
         }
     }
 }
@@ -1339,7 +1356,8 @@ bool blitOutputToSwapchain(const AhbImage &src, VkSemaphore frameReady = VK_NULL
     // steady state this is lock-only and does not serialize frame generation.
     if (g.vk.hasDedicatedPresentQueue && g.presentThread.joinable()) {
         const size_t imageCount = g.swap.images.size();
-        const size_t admissionLimit = wsiAdmissionLimit(imageCount, g.queueDepth.load(std::memory_order_relaxed));
+        const size_t admissionLimit = wsiAdmissionLimit(imageCount,
+            g.queueDepth.load(std::memory_order_relaxed), g.outputs.size() + 1);
         std::unique_lock<std::mutex> lock(g.presentMu);
         const bool admitted = g.presentCv.wait_for(lock, std::chrono::milliseconds(2), [&] {
             return g.presentStopRequested || g.presentOutstanding < admissionLimit;
@@ -1599,7 +1617,7 @@ bool blitOutputToSwapchain(const AhbImage &src, VkSemaphore frameReady = VK_NULL
     if (g.vk.hasDedicatedPresentQueue && g.presentThread.joinable()) {
         {
             std::lock_guard<std::mutex> lock(g.presentMu);
-            g.presentJobs.push_back({g.swap.swapchain, renderSem, imageIdx});
+            g.presentJobs.push_back({g.swap.swapchain, renderSem, imageIdx, State::Clock::now()});
             ++g.presentOutstanding;
         }
         g.presentCv.notify_one();
@@ -2557,7 +2575,7 @@ void workerThread() {
         int64_t blitNs    = 0;
         int64_t totalNs   = 0;
         int64_t queueNs   = 0;
-        int64_t captureToDisplayNs = 0;
+        int64_t captureToSubmitNs = 0;
         uint32_t blitCount = 0;
         uint32_t samples  = 0;
     } prof{};
@@ -2979,7 +2997,7 @@ void workerThread() {
                 const uint64_t postTimeNs = std::chrono::duration_cast<std::chrono::nanoseconds>(
                     t1.time_since_epoch()).count();
                 if (postTimeNs > pendingFrame.captureTimestampNs) {
-                    prof.captureToDisplayNs += (postTimeNs - pendingFrame.captureTimestampNs);
+                    prof.captureToSubmitNs += (postTimeNs - pendingFrame.captureTimestampNs);
                 }
                 prof.blitCount++;
                 return posted;
@@ -3280,10 +3298,10 @@ void workerThread() {
                 const double avgWaitIdleMs = (prof.waitIdleNs / n) / 1'000'000.0;
                 const double avgWallEndMs  = (prof.totalNs    / n) / 1'000'000.0;
                 const double avgQueueMs    = (prof.queueNs    / n) / 1'000'000.0;
-                const double avgLatencyMs  = prof.blitCount > 0 ? (prof.captureToDisplayNs / static_cast<double>(prof.blitCount)) / 1'000'000.0 : 0.0;
+                const double avgCaptureToSubmitMs  = prof.blitCount > 0 ? (prof.captureToSubmitNs / static_cast<double>(prof.blitCount)) / 1'000'000.0 : 0.0;
                 const uint64_t hits = g.cacheHits.exchange(0, std::memory_order_relaxed);
                 const uint64_t misses = g.cacheMisses.exchange(0, std::memory_order_relaxed);
-                LOGW("frame profile (avg over %u): copy=%.2fms present=%.2fms waitIdle=%.2fms blitWork=%.2fms wallEnd=%.2fms queue=%.2fms latency=%.2fms cache_hits=%llu cache_misses=%llu (mult=%d)",
+                LOGW("frame profile (avg over %u): copy=%.2fms present=%.2fms waitIdle=%.2fms blitWork=%.2fms wallEnd=%.2fms queue=%.2fms captureToSubmit=%.2fms cache_hits=%llu cache_misses=%llu (mult=%d)",
                      prof.samples,
                      (prof.copyNs / n)     / 1'000'000.0,
                      (prof.presentNs / n)  / 1'000'000.0,
@@ -3291,7 +3309,7 @@ void workerThread() {
                      (prof.blitNs / n)     / 1'000'000.0,
                      avgWallEndMs,
                      avgQueueMs,
-                     avgLatencyMs,
+                     avgCaptureToSubmitMs,
                      static_cast<unsigned long long>(hits),
                      static_cast<unsigned long long>(misses),
                      g.multiplier);
@@ -3303,7 +3321,7 @@ void workerThread() {
                 g.profileSnapshotBlitNs.store(prof.blitNs, std::memory_order_relaxed);
                 g.profileSnapshotTotalNs.store(prof.totalNs, std::memory_order_relaxed);
                 g.profileSnapshotQueueNs.store(prof.queueNs, std::memory_order_relaxed);
-                g.profileSnapshotLatencyNs.store(prof.captureToDisplayNs, std::memory_order_relaxed);
+                g.profileSnapshotLatencyNs.store(prof.captureToSubmitNs, std::memory_order_relaxed);
                 g.profileSnapshotBlitCount.store(prof.blitCount, std::memory_order_relaxed);
                 g.profileSnapshotSamples.store(prof.samples, std::memory_order_relaxed);
                 prof = ProfileAccum{};

@@ -1,4 +1,77 @@
-# 低延遲程式碼審查（第一輪）
+# 第二輪延遲架構審查（2026-12-22）
+
+> 本節以目前 `main` 的手機基準 1.9.28 原始碼為準。下方「第一輪」是歷史審查紀錄，其中部分描述已與目前原始碼不一致，不能當成現況證據。
+
+## 已確認的架構問題
+
+### 1. WSI admission 錯把擷取佇列深度當成呈現佇列容量
+
+目前 MotionStride 固定 `g.multiplier=1`，代表每組來源影格產生一張插值影格，再送出一張真實影格；2x 輸出一組需要兩個 WSI 工作。可是 `blitOutputToSwapchain()` 原本直接以 `g.queueDepth` 計算 `presentOutstanding` 上限，而擷取佇列預設是 1。
+
+專用 present thread 會先取走工作，再依輸出節奏 `sleep_until()`。在第一張工作仍佔用 outstanding 時，第二張工作可能在 2 ms admission timeout 後被拒絕，觸發同步回退。這是程式結構可重現的容量矛盾，並非 GPU 算力推測。
+
+**本分支已改：**
+- `wsiAdmissionLimit()` 新增 `framesPerInputPair` 參數。
+- WSI 容量至少滿足每組輸出數量，但仍保留一張 swapchain image 給 compositor/recovery。
+- 擷取佇列深度維持 1，不把舊來源畫面堆積起來。
+- 單元測試加入 imageCount=5/3/2 與 capture queue=1 的 pair-capacity 案例。
+
+若 swapchain 只有兩張圖，仍只能安全准入一張；這種情況無法保證整組 2x 輸出，需要實機檢查 swapchain image count 與 present mode。
+
+### 2. Command-ring 仍可能阻塞 render worker 500 ms
+
+舊審查文字曾記載 `acquireCommandRing()` 已改成非阻塞，但目前 1.9.28 的實際 `main` 程式碼仍使用 `vkWaitForFences(..., 500 ms)`。文件與程式碼有漂移。
+
+**本分支已改：**
+- 改用 `vkGetFenceStatus()`。
+- `VK_NOT_READY` 時不重設未完成 fence，直接略過該次輸出。
+- ring index 繼續輪轉，後續輸出可嘗試其他 slot。
+- 保留 deferred semaphore / direct AHB source 的既有退休機制；slot 只有在 fence 完成後才會被重用。
+
+這是 freshness-first 的降阻塞策略，代價是 GPU 忙碌時會掉輸出。必須用 A55 實機觀察 busy skip、posted FPS、畫面連續性。
+
+### 3. 目前的 latency 欄位不是實際顯示延遲
+
+原本 `captureToDisplayNs` 在 `blitOutputToWindow()` 返回時取樣。非同步 WSI 路徑可能只代表工作已提交/排入呈現佇列，不代表 SurfaceFlinger 已 latch，更不代表像素已發光。
+
+**本分支已改：**
+- 將內部統計名稱改為 `captureToSubmitNs`。
+- 日誌欄位改成 `captureToSubmit`，避免把提交延遲誤報成端到端顯示延遲。
+- `ASYNC_PRESENT_TIMING` 新增 queueAvg/queueMax、paceAvg/paceMax、callAvg/callMax，分開呈現排隊、刻意節奏等待、`vkQueuePresentKHR()` CPU 呼叫耗時。
+
+仍未包含 GPU 實際完成、SurfaceFlinger latch、display present fence 或觸控到光子的延遲。這些要用 Perfetto FrameTimeline / SurfaceFlinger trace 或外部高速攝影驗證。
+
+## 三個參考專案的可借鑑部分
+
+### ZeroFG Android
+- 可借鑑：ImageReader/AHardwareBuffer 擷取、獨立 worker 與 presenter、有限佇列、capture lease 生命周期。
+- 不照搬：其 command-ring 仍有 fence blocking；Shizuku/SurfaceControl 擷取也不是遊戲原始 Vulkan swapchain。
+
+### Bloodframe
+- 可借鑑：輸入 producer fence 與輸出完成 fence 分離、SYNC_FD 外部同步、AHB 來源退休時機。
+- MotionStride 1.9.28 已有 producer sync-file FD 直交 framegen、輸出 semaphore FD 回交 WSI 的路徑；本輪不重寫這套正確的 buffer lifetime 基礎，只修正上層 admission 與等待策略。
+- 只採用設計概念，未複製 Bloodframe 程式碼或模型資產。
+
+### raw_cast
+- 可借鑑：Shizuku shell 身分呼叫隱藏 ScreenCapture/SurfaceControl API、取得 ScreenshotHardwareBuffer 的實驗路線。
+- 不照搬為主輸入：它擷取的是系統合成畫面，仍經過 SurfaceFlinger；不能因為換成 raw_cast 就推論遊戲畫面更早到達，也不能直接讀取遊戲原始 swapchain。
+- AGPL-3.0-only，未複製其程式碼。
+
+## 目前仍未被實機證明的項目
+
+- A55 實際建立的 swapchain image count、present mode、是否真的使用 dedicated present queue。
+- 2 ms admission miss 的實際頻率；本輪的程式結構分析指出風險，但尚未取得當前遊戲 session 的有效日誌。
+- producer fence FD 等待、framegen GPU 執行、輸出 blit、SurfaceFlinger latch 各自耗時。
+- MediaProjection 擷取的是系統提供的 app-only virtual display 畫面，不是遊戲內部 swapchain。即使 Vulkan/WSI 部分做到零 CPU copy，仍有擷取與獨立 overlay 合成的固定成本。
+
+## 本輪驗證
+
+- `:app:externalNativeBuildDebug`：成功，arm64-v8a CMake/Vulkan 原生程式編譯通過。
+- `tests/output_pacing_policy_test.cpp`：以 NDK 編譯為 arm64 Android 測試程式，透過 ADB 在 SM-A5560 執行，結果 `POLICY_TEST_PASS`。
+- 尚未安裝本分支 APK，也尚未完成遊戲中的端到端 latency A/B。編譯與政策單元測試通過，不等於實機延遲已降低。
+
+---
+# 第一輪延遲程式碼審查（歷史紀錄）
 
 目標裝置：Galaxy A55 5G / Exynos 1480 / Xclipse 530 / Android 17 / One UI 9 / 非 Root。
 

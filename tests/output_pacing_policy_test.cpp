@@ -11,6 +11,9 @@ int main() {
     assert(!shouldSoftwarePaceOutput(0, 8'333'333, true));
     assert(!shouldSoftwarePaceOutput(144, 8'333'333, true));
     assert(wsiAdmissionLimit(5, 1) == 1);
+    assert(wsiAdmissionLimit(5, 1, 2) == 2);
+    assert(wsiAdmissionLimit(3, 1, 2) == 2);
+    assert(wsiAdmissionLimit(2, 1, 2) == 1);
     assert(wsiAdmissionLimit(5, 2) == 2);
     assert(wsiAdmissionLimit(3, 2) == 2);
     assert(wsiAdmissionLimit(2, 2) == 1);

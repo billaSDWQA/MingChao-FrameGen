@@ -490,23 +490,21 @@ bool acquireCommandRing(VulkanSession &vk, VkCommandBuffer &outCb, VkFence &outF
     VkFence fence = vk.ringFences[idx];
     VkCommandBuffer cb = vk.ringCommandBuffers[idx];
 
-    // Wait for the previous submission on this slot to retire — only if it
-    // was actually armed. First use of each slot skips the wait because the
-    // fence starts unsignaled and no previous submit targeted it.
-    //
-    // Don't proceed past a timeout: vkResetFences on an unsignaled (still
-    // pending) fence is undefined behaviour per the Vulkan spec and has been
-    // observed to corrupt driver state on Adreno, killing the process on a
-    // subsequent submit. Better to fail the acquire and let the caller skip
-    // this frame.
+    // Reuse only a retired slot. Never block the render worker waiting for an
+    // old WSI blit: capture admission is freshness-first, so a busy slot should
+    // cost one output, not freeze the whole pipeline for up to 500 ms.
     if (vk.ringFenceArmed[idx]) {
-        // 500 ms is a generous upper bound: a frame that takes this long on
-        // the compute queue is catastrophic and we want to surface it as a
-        // warning rather than deadlock forever.
-        const VkResult r = vk.fn.vkWaitForFences(vk.device, 1, &fence,
-                                                 VK_TRUE, 500ULL * 1'000'000ULL);
-        if (r != VK_SUCCESS) {
-            LOGW("acquireCommandRing: vkWaitForFences slot=%u returned %d — skipping frame", idx, (int)r);
+        const VkResult status = vk.fn.vkGetFenceStatus(vk.device, fence);
+        if (status == VK_NOT_READY) {
+            static std::atomic<uint64_t> busySkips{0};
+            const uint64_t skipped = busySkips.fetch_add(1, std::memory_order_relaxed) + 1;
+            if (skipped == 1 || skipped % 120 == 0)
+                LOGW("COMMAND_RING_BUSY: slot=%u still in flight; skipped=%llu",
+                     idx, static_cast<unsigned long long>(skipped));
+            return false;
+        }
+        if (status != VK_SUCCESS) {
+            LOGW("acquireCommandRing: vkGetFenceStatus slot=%u returned %d", idx, (int)status);
             return false;
         }
         if (vk.fn.vkResetFences(vk.device, 1, &fence) != VK_SUCCESS) {
