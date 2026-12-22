@@ -1,6 +1,7 @@
 name: Import upstream source projects
 
 on:
+  workflow_dispatch:
   push:
     paths:
       - ".github/workflows/import-upstream-sources.yml"
@@ -10,7 +11,7 @@ permissions:
 
 jobs:
   import-sources:
-    if: github.event.head_commit.message == 'Enable upstream source import'
+    if: github.event_name == 'workflow_dispatch' || github.event.head_commit.message == 'Enable upstream source import'
     runs-on: ubuntu-latest
     steps:
       - name: Check out destination repository
