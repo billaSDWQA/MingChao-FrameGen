@@ -54,7 +54,7 @@ Windows：
 .\gradlew.bat :app:assembleDebug -PprismforgeNativeMode=cmake -PprismforgeDirectAhb=true
 ```
 
-目前尚未宣稱這個分支已成功產出 APK。編譯成功也不等於 A55 實機相容或低延遲已達標。
+最近一次成功建置： [GitHub Actions Run #9](https://github.com/billaSDWQA/MingChao-FrameGen/actions/runs/51034316805)。該次 CMake/Gradle 建置成功並上傳 debug APK artifact。這只證明 arm64-v8a 原生程式與 APK 可編譯；不等於 A55 實機相容或低延遲已達標。
 
 ## 重要限制
 
