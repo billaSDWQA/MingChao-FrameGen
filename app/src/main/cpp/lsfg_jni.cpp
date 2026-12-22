@@ -24,7 +24,7 @@ namespace {
 // ("lsfg-android 0.1.2") so logs and exported diagnostics prove that the APK
 // is running the desktop CMake build rather than silently packaging the old .so.
 constexpr const char *kVersion =
-    "lsfg-android 0.1.7-direct-ahb-import-cache-async-input";
+    "lsfg-android 0.1.7-direct-ahb-import-cache-async-input-capture-admission";
 
 std::string jstring_to_std(JNIEnv *env, jstring s) {
     if (s == nullptr) {
