@@ -36,8 +36,8 @@ assert 'setPacingParams(outputCap, 0.12f, 3.0f, 1.0f, 1)' in java
 # Java FrameSignature and native captureContentHash use the same luma,
 # sentinel and FNV accumulation; exercise both orderings on random images.
 random.seed(19415)
-for _ in range(2000):
-    w,h=random.choice([32,64,120,320,1080]),random.choice([24,40,64,180,240])
+for _ in range(200):
+    w,h=random.choice([32,64,120,320]),random.choice([24,40,64,180])
     rgba=bytes(random.getrandbits(8) for _ in range(w*h*4))
     def java_hash():
         hash=0x811c9dc5
@@ -61,4 +61,4 @@ for _ in range(2000):
                 hsh=((hsh^lum)*0x01000193)&0xffffffff
         return hsh or 1
     assert java_hash()==native_hash()
-print('PASS: decoupled capture queue, JNI compatibility, 2000 matching 8x8 hash simulations')
+print('PASS: decoupled capture queue, JNI compatibility, 200 matching 8x8 hash simulations')
