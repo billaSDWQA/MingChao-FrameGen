@@ -742,7 +742,11 @@ void applyPacingParamsImpl(int targetFpsCap, float emaAlpha, float outlierRatio,
     if (vsyncSlackMs < 1.0f || vsyncSlackMs > 5.0f || !std::isfinite(vsyncSlackMs)) vsyncSlackMs = 2.0f;
     g.vsyncSlackNs.store(static_cast<int64_t>(vsyncSlackMs * 1'000'000.0), std::memory_order_relaxed);
 
-    if (queueDepth < 3) queueDepth = 3;
+    // This is only the pending capture-admission queue; framegen's two
+    // historical input slots live separately. One pending frame is enough:
+    // when the worker is busy, keep the newest capture instead of building
+    // multiple frames of avoidable latency.
+    if (queueDepth < 1) queueDepth = 1;
     if (queueDepth > 6) queueDepth = 6;
     g.queueDepth.store(queueDepth, std::memory_order_relaxed);
 }
