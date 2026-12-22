@@ -3038,6 +3038,10 @@ void workerThread() {
                     src={};
                     ahb=nullptr;
                 } else {
+                    LOGW("DIRECT_AHB_PRESENT_DIAG posted=%d fence=%p srcImage=%p swapchain=%p",
+                         posted ? 1 : 0, reinterpret_cast<void*>(fence),
+                         reinterpret_cast<void*>(src.image),
+                         reinterpret_cast<void*>(g.swap.swapchain));
                     // The dynamic input might still be in use by the other
                     // VkDevice. Do not return it to ImageReader prematurely.
                     try { if(g.performanceMode) LSFG_3_1P::waitIdle();

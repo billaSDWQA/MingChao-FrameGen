@@ -124,6 +124,8 @@ public final class NativeLsfgService extends Service {
     // Capture thread only; re-created when the selected application's size changes.
     private CaptureCadence captureCadence = new CaptureCadence();
     private long lastCadenceReportMs;
+    // Capture-path diagnostics: producer timestamp -> callback -> acquire -> JNI handoff.
+    private long captureDiagCount;
     private long lastThermalPollMs;
     private volatile int lastAppliedThermalCapHz = -1;
     private long lastOverloadNoticeMs;
@@ -343,11 +345,14 @@ public final class NativeLsfgService extends Service {
             HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE |
             HardwareBuffer.USAGE_GPU_COLOR_OUTPUT);
         reader.setOnImageAvailableListener(r -> {
+            final long callbackStartNs = SystemClock.elapsedRealtimeNanos();
             Image img = null;
             try {
                 // No growing image queue while native shaders initialize.
                 img = r.acquireLatestImage();
                 if (img == null || stopping) return;
+                final long acquiredNs = SystemClock.elapsedRealtimeNanos();
+                final long producerTimestampNs = img.getTimestamp();
                 inputFrames++;
                 boolean eligible = nativeReady && nativeRevision == captureRevision &&
                     img.getWidth() == width && img.getHeight() == height;
@@ -377,6 +382,18 @@ public final class NativeLsfgService extends Service {
                             } else nativeBridge.pushFrame(hb, cadence.timestampNs);
                         } finally { hb.close(); }
                     } else NativeLsfgStats.frame(false);
+                    final long handedOffNs = SystemClock.elapsedRealtimeNanos();
+                    final long diagIndex = ++captureDiagCount;
+                    if (diagIndex <= 12 || diagIndex % 120 == 0) {
+                        final long producerToCallbackUs = producerTimestampNs > 0
+                            ? (callbackStartNs - producerTimestampNs) / 1000L : -1L;
+                        final long acquireUs = (acquiredNs - callbackStartNs) / 1000L;
+                        final long handoffUs = (handedOffNs - acquiredNs) / 1000L;
+                        NativeLsfgStats.note("CAPTURE_PATH_DIAG #" + diagIndex +
+                            " producerToCallbackUs=" + producerToCallbackUs +
+                            " acquireUs=" + acquireUs + " handoffUs=" + handoffUs +
+                            " timestampNs=" + producerTimestampNs);
+                    }
                     long nowMs = SystemClock.elapsedRealtime();
                     if (nowMs - lastCadenceReportMs >= 1200L) {
                         lastCadenceReportMs = nowMs;
