@@ -414,7 +414,7 @@ struct State {
     std::atomic<int64_t> emaAlphaMicro{125000};  // α * 1e6, default 0.125
     std::atomic<int64_t> outlierRatioMicro{4000000}; // ratio * 1e6, default 4.0
     std::atomic<int64_t> vsyncSlackNs{2'000'000};    // default 2 ms
-    std::atomic<int> queueDepth{4};
+    std::atomic<int> queueDepth{1};
     // Copied-input fallback overload signal. Direct AHB bypasses the copy
     // entirely; when direct is unavailable this tells capture admission to
     // preserve freshness instead of displaying an ever older FIFO backlog.
