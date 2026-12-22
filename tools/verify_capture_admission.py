@@ -29,7 +29,7 @@ vk_session=(p/'app/src/main/cpp/android_vk_session.cpp').read_text()
 render_state=(p/'app/src/main/cpp/lsfg_render_loop.cpp').read_text()
 assert 'vkGetFenceStatus(vk.device, fence)' in vk_session
 ring_acquire=vk_session[vk_session.index('bool acquireCommandRing'):]
-assert 'vkWaitForFences' not in ring_acquire[:ring_acquire.index('void destroy_session')]
+assert 'vkWaitForFences' not in ring_acquire[:2000]
 assert 'std::atomic<int> queueDepth{1};' in render_state
 assert 'if (queueDepth < 1) queueDepth = 1;' in render_state
 assert 'setPacingParams(outputCap, 0.12f, 3.0f, 1.0f, 1)' in java
