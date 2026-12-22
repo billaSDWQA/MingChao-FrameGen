@@ -1,0 +1,45 @@
+name: Adaptive Flow controller validation
+
+on:
+  push:
+    branches:
+      - "feature/adaptive-flow-*"
+      - "feature/adaptive-unified-stability-20260920"
+  workflow_dispatch:
+
+concurrency:
+  group: adaptive-flow-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  controller:
+    name: Adaptive Flow controller tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Build and run controller tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          g++ -std=c++20 -Wall -Wextra -Werror \
+            -Iinclude \
+            src/adaptive_flow_controller.cpp \
+            tests/adaptive_flow_controller_test.cpp \
+            -o /tmp/lsfg-adaptive-flow-controller-test
+          /tmp/lsfg-adaptive-flow-controller-test
+          g++ -std=c++20 -Wall -Wextra -Werror \
+            -Iinclude \
+            src/adaptive_scheduler.cpp \
+            tests/adaptive_scheduler_test.cpp \
+            -o /tmp/lsfg-adaptive-scheduler-test
+          /tmp/lsfg-adaptive-scheduler-test
+      - name: Validate Android runtime and shadow handoff contracts
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 tests/android_restored_baseline_build_policy_test.py
+          python3 tests/gamenative_adaptive_config_test.py
+          python3 tests/android_adaptive_flow_runtime_integration_test.py
+          python3 tests/android_adaptive_flow_shadow_transition_test.py
+          python3 tests/android_display_confirmation_telemetry_test.py

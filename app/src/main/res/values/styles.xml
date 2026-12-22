@@ -1,0 +1,29 @@
+<resources>
+  <style name="MotionStrideTheme" parent="android:style/Theme.Material.NoActionBar">
+    <item name="android:fontFamily">sans</item>
+    <item name="android:windowLightStatusBar">false</item>
+    <item name="android:statusBarColor">#090D18</item>
+    <item name="android:navigationBarColor">#090D18</item>
+    <item name="android:windowActionModeOverlay">true</item>
+    <item name="android:colorAccent">#75E6DA</item>
+    <item name="android:alertDialogTheme">@style/MotionStrideDialogTheme</item>
+    <item name="android:dialogTheme">@style/MotionStrideDialogTheme</item>
+  </style>
+
+  <style name="MotionStrideDialogTheme" parent="android:style/Theme.Material.Dialog.Alert">
+    <item name="android:fontFamily">sans</item>
+    <item name="android:windowBackground">@drawable/motionstride_dialog_background</item>
+    <item name="android:windowNoTitle">false</item>
+    <item name="android:windowIsFloating">true</item>
+    <item name="android:backgroundDimEnabled">true</item>
+    <item name="android:colorAccent">#72E5DF</item>
+    <item name="android:textColorPrimary">#F1F7FF</item>
+    <item name="android:textColorSecondary">#9FB4CD</item>
+    <item name="android:windowTitleStyle">@style/MotionStrideDialogTitle</item>
+  </style>
+
+  <style name="MotionStrideDialogTitle" parent="@android:style/TextAppearance.Material.Headline">
+    <item name="android:textColor">#F1F7FF</item>
+    <item name="android:textStyle">bold</item>
+  </style>
+</resources>

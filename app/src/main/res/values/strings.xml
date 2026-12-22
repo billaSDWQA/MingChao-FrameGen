@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- English is the fallback for every non-Hungarian system locale. -->
+    <string name="app_name">MotionStride</string>
+    <string name="accessibility_service_label" formatted="false">MotionStride – 100% GPU overlay</string>
+    <string name="prismforge_accessibility_desc" formatted="false">Displays the MotionStride GPU image as a fully opaque touch-through layer. It does not read screen text or forward touches.</string>
+    <string name="frame_generation">Frame Generation</string><string name="more_information_about">More information about %1$s</string>
+    <string name="status_help">1. Open MotionStride’s App info screen.\n\n2. Tap the three-dot menu in the upper-right corner.\n\n3. Choose “Allow restricted settings”.\n\n4. Return to MotionStride and enable the accessibility service again.</string>
+    <string name="frame_generation_help">1. Tap “Start LSFG”.\n\n2. In Android’s capture picker, choose the specific game or app you want to process.\n\n3. Do not select full-screen or entire-display capture. MotionStride cannot operate in that mode.</string>
+    <string name="dll_tab_obtain">Get the file</string><string name="dll_tab_import">Import</string>
+    <string name="dll_obtain_steps">1. Open Lossless Scaling in your Steam library.\n\n2. Open Properties.\n\n3. Select Installed Files.\n\n4. Choose Browse.\n\n5. Copy Lossless.dll to your phone.</string>
+    <string name="dll_import_steps">1. Tap “Import Lossless.dll” in MotionStride.\n\n2. In the file picker opened by Android, find the Lossless.dll file copied to your phone.\n\n3. Tap the file to begin the import.</string>
+    <string name="capture_warning_title">Select the game, not the entire screen</string>
+    <string name="capture_warning_message">1. MotionStride processes the selected app’s screen image live on this device solely to generate and display intermediate frames.\n\n2. Screen images are not saved, transmitted, shared, or used for analytics. MotionStride has no internet permission.\n\n3. In the next window, select the specific game or app. Do not choose full-screen or entire-display capture.\n\n4. While active, MotionStride’s output layer may cover other floating on-screen elements.</string>
+    <string name="continue_action">Continue</string>
+    <string name="do_not_show_again">Do not show again</string>
+    <string name="floating_monitor">Floating performance monitor</string>
+    <string name="floating_monitor_description">Show the movable FPS and diagnostics panel while streaming.</string>
+    <string name="floating_monitor_off_title">Hide the floating monitor?</string>
+    <string name="floating_monitor_off_warning">The floating panel contains the visible Stop button. If you hide it, you can still stop the stream by turning the screen off with the phone’s power button. MotionStride will end the stream as soon as the screen turns off.</string>
+    <string name="keep_monitor">Keep visible</string>
+    <string name="hide_monitor">Hide monitor</string>
+    <string name="native_frame_generation">Native frame generation</string><string name="status">Status</string>
+    <string name="accessibility_service">Accessibility service</string><string name="checking">Checking…</string>
+    <string name="lsfg_shaders">LSFG shaders</string><string name="accessibility_settings">Accessibility settings</string>
+    <string name="processing_profile">Processing profile</string><string name="native_accelerated">Native accelerated</string>
+    <string name="original_resolution">Original resolution</string><string name="fast_720p">720p accelerated</string>
+    <string name="reduced_resolution_same_processing">Reduced resolution · same processing</string>
+    <string name="lossless_compact_summary">Shader library and import</string><string name="lossless_instructions">Setup instructions</string>
+    <string name="profile_native_accelerated">NATIVE · ACCELERATED</string><string name="profile_720p_accelerated">720p · ACCELERATED</string>
+    <string name="start_lsfg">▶  START LSFG</string><string name="stop_session">■  Stop session</string><string name="waiting_to_start">Waiting to start</string>
+    <string name="test_mode">Test mode</string><string name="timed_stop">Timed stop</string><string name="test_duration">Test duration</string>
+    <string name="seconds_45">45 sec</string><string name="minutes_2">2 min</string><string name="minutes_5">5 min</string><string name="minutes_15">15 min</string>
+    <string name="performance">Performance</string><string name="game">GAME</string><string name="output">OUTPUT</string><string name="latency">LATENCY</string>
+    <string name="import_lossless">Import Lossless.dll</string><string name="diagnostics">Diagnostics</string>
+    <string name="diagnostics_description">During gameplay, the touch-through panel shows FPS graphs, CPU/RAM, GPU when available, native timings and the queue. The log also contains about four minutes of CSV history.</string>
+    <string name="show_details">Show detailed data</string><string name="copy_full_log">Copy full LSFG log</string><string name="copy_crash_log">Copy native crash log</string>
+    <string name="ready">READY</string><string name="reconnect">RECONNECT</string><string name="no_permission">NO PERMISSION</string><string name="import_required">IMPORT REQUIRED</string>
+    <string name="reconnect_required">Reconnect the service.</string><string name="enable_accessibility_hint">Enable the accessibility service.</string><string name="import_dll_hint">Import Lossless.dll.</string>
+    <string name="shader_importing">Importing shaders…</string><string name="shaders_ready">✓ LSFG shaders imported and verified.</string><string name="no_shader_library">No shader library has been imported yet.</string>
+    <string name="accessibility_connected">The accessibility service is connected</string><string name="accessibility_enable_title">Enable accessibility service</string><string name="accessibility_restore_title">Restore accessibility service</string>
+    <string name="accessibility_enable_message" formatted="false">The fully opaque touch-through image layer requires the MotionStride accessibility service. It does not read screen text or inject gestures.</string>
+    <string name="accessibility_restore_message">The service is enabled, but Android did not reconnect it to MotionStride. After a native crash, disable and re-enable MotionStride in Accessibility settings.</string>
+    <string name="settings">Settings</string><string name="cancel">Cancel</string><string name="android17_required">Secure app-only capture requires Android 17 (SDK 37). Full-display capture fallback is disabled.</string>
+    <string name="waiting_accessibility">Waiting for the accessibility service…</string><string name="shaders_missing_title">LSFG shaders are missing</string><string name="shaders_missing_message">Import your own Lossless.dll first. DXBC→SPIR-V shader extraction and Vulkan verification are required.</string>
+    <string name="app_capture_error">Game-only capture error</string><string name="stop_request_sent">LSFG stop request sent</string><string name="cannot_open_file">The file cannot be opened.</string><string name="not_windows_dll">The selected file is not a Windows DLL!</string>
+    <string name="shader_import_success">LSFG shader import successful</string><string name="shader_import_error">Shader import error: %1$s</string><string name="permission_denied">Native LSFG permission denied</string><string name="native_start_error">Native LSFG start error</string><string name="log_copied">Log copied</string><string name="yes">yes</string><string name="no">no</string>
+    <string name="hud_mode">MODE</string><string name="hud_auto">AUTO</string><string name="hud_game">GAME</string><string name="hud_game_fps">GAME FPS</string><string name="hud_generated">GENERATED</string><string name="hud_memory">CPU / GPU / MEMORY</string><string name="hud_thermal">THERMAL</string><string name="hud_diagnostics">DIAGNOSTICS / INFO</string><string name="hud_display">DISPLAY</string><string name="hud_resolution">RESOLUTION</string><string name="hud_starting">Starting LSFG…</string>
+    <string name="notification_channel">MotionStride native LSFG</string><string name="notification_title">MotionStride · NATIVE LSFG 3.1</string><string name="notification_running_test">LSFG running · timed test</string><string name="notification_running">LSFG running · stop from notification</string><string name="stop">Stop</string>
+    <string name="capture_timeout">No stable game size and running LSFG arrived within 24 seconds. Is the game running? Last size: %1$dx%2$d</string>
+    <string name="mode_fast_720p">720P • ACCELERATED</string><string name="mode_native_fast">NATIVE ACCELERATED</string>
+    <string name="capture_stopped">The system stopped app capture</string><string name="capture_waiting_size">MediaProjection app capture active, waiting for game size</string><string name="context_active">Real LSFG Vulkan context active ×%1$d: %2$dx%3$d</string>
+    <string name="invalid_app_capture_config">Android returned a non-app-only capture configuration: sources=%1$d, selected=%2$d</string><string name="app_selector_failed">The app-only selector cannot be started. Full-display fallback is disabled: %1$s</string>
+    <string name="android14_required">App-window capture requires Android 14 or newer. Full-display capture fallback is disabled.</string>
+    <string name="accessibility_disclosure_title">Accessibility service disclosure</string>
+    <string name="accessibility_disclosure_body">MotionStride uses Android’s Accessibility Service only to place its touch-through generated image above the selected game.\n\nThe service cannot retrieve window content, does not read screen text, does not inspect interface elements, does not observe or inject touches or gestures, and does not change system settings.\n\nNo accessibility data is collected, stored, transmitted, or shared. The service remains under your control and can be disabled at any time in Android settings.</string>
+    <string name="accessibility_consent_action">I agree · Open settings</string>
+    <string name="privacy_title">Privacy and data use</string>
+    <string name="privacy_summary">Screen images and imported files are processed only on this device. MotionStride has no internet permission.</string>
+    <string name="privacy_details">View data-use details</string>
+    <string name="privacy_body">Screen content\nMotionStride temporarily processes frames from the app you explicitly select. Frames are used only for real-time frame generation and are not saved or transmitted.\n\nAccessibility service\nUsed only to display a non-interactive output layer. The service cannot retrieve window content or perform gestures. No accessibility data is collected.\n\nLossless.dll\nThe file you select is read locally to import compatible shader resources. MotionStride does not execute the DLL, upload it, or include it with the app.\n\nNetwork and storage\nMotionStride requests no internet permission. Diagnostic data remains in the app or is copied only when you explicitly press a copy button.</string>
+</resources>

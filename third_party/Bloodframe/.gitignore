@@ -1,0 +1,26 @@
+# cmake files
+/build
+
+# cargo files
+/ui/target
+
+# ide/lsp files
+/.zed
+/.vscode
+/.clangd
+/.cache
+/.ccls
+
+build-android/
+# Bloodframe: build outputs, never shaders or the Lossless.dll
+/out/
+/build*/
+*.so
+*.o
+*.a
+*.log
+Lossless.dll
+*.dll
+*.spv
+*.dxbc
+*.cache
