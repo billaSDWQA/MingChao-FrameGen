@@ -227,7 +227,7 @@ public final class NativeLsfgService extends Service {
             NativeLsfgStats.setMode(getString(fastMode ? R.string.mode_fast_720p : R.string.mode_native_fast));
             NativeLsfgStats.note("MotionStride 1.9.19: aligned dashboard; selectable compatibility path; " +
                 (fastMode ? "720p internal capture" : "native internal capture") +
-                ", flow=" + flowScale() + ", queue=3, cap=120, session timeout=" + sessionTimeoutMs + "ms");
+                ", flow=" + flowScale() + ", queue=1, cap=120, session timeout=" + sessionTimeoutMs + "ms");
             nativeBridge = new NativeBridge();
             String libId = nativeBridge.nativeVersion();
             // Capability matching intentionally uses the stable feature prefix,
@@ -454,13 +454,13 @@ public final class NativeLsfgService extends Service {
             boolean halfPrecision = nativeBridge.isFramegenFp16Supported(
                 NativeLsfgShaders.cache(this).getAbsolutePath());
             NativeLsfgStats.note("LSFG_SETUP perf=1 flowScale=" + flowScale() +
-                " fp16=" + halfPrecision + " antiArtifacts=0 queue=3 cap=120, pacing slack=1ms");
+                " fp16=" + halfPrecision + " antiArtifacts=0 queue=1 cap=120, pacing slack=1ms");
             int rc = nativeBridge.initContext(NativeLsfgShaders.cache(this).getAbsolutePath(),
                 w, h, activeMultiplier, flowScale(), true, false, false, halfPrecision,
                 false, 0, 1, 0f, 1f, 0f, false,
                 false, 0, 0f, 0f, 0f, 0f,
                 false, 0, 0, 1f, 0f, 0f,
-                120, 0.12f, 3.0f, 1.0f, 3);
+                120, 0.12f, 3.0f, 1.0f, 1);
             NativeLsfgStats.note("INIT_RESULT " + w + "x" + h + " rev=" + revision +
                 " rc=" + rc + " elapsed=" + (SystemClock.elapsedRealtime() - startNs) + "ms");
             if (stopping || revision != captureRevision || w != width || h != height) {
@@ -481,7 +481,7 @@ public final class NativeLsfgService extends Service {
                     false, 0, 1, 0f, 1f, 0f, false,
                     false, 0, 0f, 0f, 0f, 0f,
                     false, 0, 0, 1f, 0f, 0f,
-                    120, 0.12f, 3.0f, 1.0f, 3);
+                    120, 0.12f, 3.0f, 1.0f, 1);
                 NativeLsfgStats.note("FALLBACK_INIT_RESULT rc=" + rc);
                 NativeLsfgStats.initResult(rc);
                 if (rc != 0) {
@@ -572,7 +572,7 @@ public final class NativeLsfgService extends Service {
         displayMaxFps=overlay.getMaximumRefreshRate();
         if(engine!=null)engine.post(()->{
             if(contextLive)nativeBridge.setPacingParams(
-                Math.max(30,Math.round(displayMaxFps)),0.12f,3.0f,1.0f,3);
+                Math.max(30,Math.round(displayMaxFps)),0.12f,3.0f,1.0f,1);
         });
         overlay.setSessionInfo(requestedMultiplier,activeMultiplier,width,height,displayMaxFps,activeFlowScale);
         overlay.setCompatibilityMode(compatibilityMode);
