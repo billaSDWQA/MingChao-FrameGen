@@ -33,6 +33,8 @@ assert 'vkWaitForFences' not in ring_acquire[:2000]
 assert 'std::atomic<int> queueDepth{1};' in render_state
 assert 'if (queueDepth < 1) queueDepth = 1;' in render_state
 assert 'setPacingParams(outputCap, 0.12f, 3.0f, 1.0f, 1)' in java
+assert 'queue=3' not in java
+assert '1.0f, 3);' not in java
 # Java FrameSignature and native captureContentHash use the same luma,
 # sentinel and FNV accumulation; exercise both orderings on random images.
 random.seed(19415)
