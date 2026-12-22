@@ -1,7 +1,7 @@
 # Third-party source and license notices
 
 The Android application in this repository is derived from MotionStride and is
-distributed under GPL-3.0-or-later as stated by the upstream project. The full
+distributed under GPL-3.0 as stated by the upstream project. The full
 application license is in LICENSE; upstream component notices remain under
 LICENSES/ and in their respective source directories.
 
