@@ -51,8 +51,8 @@ android {
         // can use without recording the whole display.
         minSdk = 34
         targetSdk = 36
-        versionCode = 50
-        versionName = "1.9.30-wsi-backpressure-fix"
+        versionCode = 51
+        versionName = "1.9.31-full-pair-admission"
         buildConfigField("boolean", "DIRECT_AHB_EXPERIMENT", directAhbExperiment.toString())
         ndk { abiFilters += listOf("arm64-v8a") }
         if (rebuildNative) {

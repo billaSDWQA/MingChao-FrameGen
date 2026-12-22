@@ -5,8 +5,12 @@
 
 namespace lsfg_android {
 inline bool shouldSoftwarePaceOutput(int capHz, int64_t vsyncPeriodNs,
-                                      bool fifoSwapchainActive) {
+                                      bool fifoSwapchainActive,
+                                      bool dedicatedPresentThreadOwnsCadence = false) {
     if (capHz <= 0) return false;
+    // The dedicated presenter already schedules every vkQueuePresentKHR call.
+    // Sleeping in the framegen worker as well double-paces and adds latency.
+    if (dedicatedPresentThreadOwnsCadence) return false;
     if (!fifoSwapchainActive || vsyncPeriodNs <= 0) return true;
     return static_cast<int64_t>(capHz) * vsyncPeriodNs < 995'000'000LL;
 }
@@ -27,5 +31,18 @@ inline std::size_t wsiAdmissionLimit(std::size_t imageCount, int requestedDepth,
     // and its following real frame as one presentation pair.
     const std::size_t pairDepth = std::max<std::size_t>(1, framesPerInputPair);
     return std::min(safeLimit, std::max(configuredDepth, pairDepth));
+}
+
+// Check a whole output batch without overflowing size_t. Reservations are
+// separate from submitted jobs so two posts from one source pair are admitted
+// together and cannot be split by the presenter thread.
+inline bool canReserveWsiBatch(std::size_t imageCount, int requestedDepth,
+                               std::size_t outstanding, std::size_t reserved,
+                               std::size_t requested) {
+    if (requested == 0) return true;
+    const std::size_t limit = wsiAdmissionLimit(imageCount, requestedDepth, requested);
+    if (requested > limit || outstanding > limit || reserved > limit - outstanding)
+        return false;
+    return requested <= limit - outstanding - reserved;
 }
 } // namespace lsfg_android

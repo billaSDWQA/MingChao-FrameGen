@@ -220,6 +220,8 @@ struct State {
     // inside vkQueuePresentKHR.  Keep this below the swapchain image count so
     // an external-semaphore stall can never acquire every WSI image.
     size_t presentOutstanding = 0;
+    // Reservations cover a complete generated+real frame pair before LSFG runs.
+    size_t presentReserved = 0;
     bool presentStopRequested = false;
     std::thread presentThread;
     // ANativeWindow width/height the swapchain was built for. When the
@@ -414,6 +416,7 @@ struct State {
     // atomic indication of whether idle-time GPU-fence retirement is needed;
     // it must not inspect the Vulkan-owned map without g.mu.
     std::atomic<bool> hasDeferredDirectSources{false};
+    std::atomic<uint64_t> captureWorkerDiagCount{0};
 };
 
 State g{};
@@ -1043,6 +1046,7 @@ void stopPresentThread() {
     std::lock_guard<std::mutex> lock(g.presentMu);
     g.presentJobs.clear();
     g.presentOutstanding = 0;
+    g.presentReserved = 0;
     g.presentStopRequested = false;
 }
 
@@ -1052,6 +1056,7 @@ void startPresentThread() {
         std::lock_guard<std::mutex> lock(g.presentMu);
         g.presentJobs.clear();
         g.presentOutstanding = 0;
+        g.presentReserved = 0;
         g.presentStopRequested = false;
     }
     g.presentThread = std::thread(presentThreadMain);
@@ -1334,43 +1339,123 @@ bool createSwapchain() {
     return true;
 }
 
-// Blit `src` AHB-backed VkImage to the next swapchain image and present.
+// Ensure WSI exists before framegen dispatch, so the whole output pair can be
+// admitted atomically rather than discovering backpressure after interpolation.
+bool ensureWsiReadyForFrame(size_t requiredPosts) {
+    if (!kEnableWsiSwapchain || !g.vk.hasSwapchain || g.outWindow == nullptr ||
+            g.npuPostProcessing || g.cpuPostProcessing || g.swap.disabledForSession)
+        return false;
+    std::lock_guard<std::mutex> lock(g.mu);
+    if ((g.swap.swapchain == VK_NULL_HANDLE || g.swap.outOfDate) && !createSwapchain()) {
+        g.swap.disabledForSession = true;
+        LOGW("WSI_INIT_UNAVAILABLE: using CPU blit for this session");
+        return false;
+    }
+    if (g.swap.swapchain != VK_NULL_HANDLE && g.vk.hasDedicatedPresentQueue &&
+            g.presentThread.joinable()) {
+        const size_t limit = wsiAdmissionLimit(g.swap.images.size(),
+            g.queueDepth.load(std::memory_order_relaxed), requiredPosts);
+        if (requiredPosts > limit) {
+            LOGW("WSI_PAIR_CAPACITY_UNSUPPORTED: need=%zu images=%zu limit=%zu; disabling WSI for safe CPU fallback",
+                 requiredPosts, g.swap.images.size(), limit);
+            destroySwapchain();
+            g.swap.disabledForSession = true;
+            return false;
+        }
+    }
+    return g.swap.swapchain != VK_NULL_HANDLE;
+}
+
+// Reserve all posts belonging to one input pair before calling presentContext.
+// A reservation converts to presentOutstanding only after vkQueueSubmit succeeds.
+bool reserveWsiPosts(size_t count, size_t& reserved) {
+    reserved = 0;
+    if (count == 0 || g.swap.swapchain == VK_NULL_HANDLE ||
+            !g.vk.hasDedicatedPresentQueue || !g.presentThread.joinable())
+        return true;
+    const size_t imageCount = g.swap.images.size();
+    const size_t limit = wsiAdmissionLimit(imageCount,
+        g.queueDepth.load(std::memory_order_relaxed), count);
+    if (count > limit) {
+        LOGW("WSI_PAIR_CAPACITY_UNSUPPORTED: need=%zu imageCount=%zu safeLimit=%zu",
+             count, imageCount, limit);
+        return false;
+    }
+    std::unique_lock<std::mutex> lock(g.presentMu);
+    const bool admitted = g.presentCv.wait_for(lock, std::chrono::milliseconds(2), [&] {
+        return g.presentStopRequested || canReserveWsiBatch(
+            imageCount, g.queueDepth.load(std::memory_order_relaxed),
+            g.presentOutstanding, g.presentReserved, count);
+    });
+    if (!admitted || g.presentStopRequested) {
+        static std::atomic<uint64_t> misses{0};
+        const uint64_t n = misses.fetch_add(1, std::memory_order_relaxed) + 1;
+        if (n == 1 || n % 120 == 0)
+            LOGW("WSI_PAIR_ADMISSION_BUSY: outstanding=%zu reserved=%zu need=%zu limit=%zu miss=%llu",
+                 g.presentOutstanding, g.presentReserved, count, limit,
+                 static_cast<unsigned long long>(n));
+        return false;
+    }
+    g.presentReserved += count;
+    reserved = count;
+    return true;
+}
+
+void releaseWsiPosts(size_t& reserved) {
+    if (reserved == 0) return;
+    {
+        std::lock_guard<std::mutex> lock(g.presentMu);
+        const size_t released = std::min(reserved, g.presentReserved);
+        g.presentReserved -= released;
+        reserved = 0;
+    }
+    g.presentCv.notify_all();
+}
+
+struct WsiReservation {
+    size_t remaining = 0;
+    ~WsiReservation() { releaseWsiPosts(remaining); }
+};
+
+// Blit source AHB-backed VkImage to the next swapchain image and present.
 // Returns true on success. On VK_ERROR_OUT_OF_DATE_KHR or _SUBOPTIMAL_KHR the
 // swapchain is marked dirty; the caller's next blit will recreate it.
-bool blitOutputToSwapchain(const AhbImage &src, VkSemaphore frameReady = VK_NULL_HANDLE, bool* admissionBusy = nullptr) {
+bool blitOutputToSwapchain(const AhbImage &src, VkSemaphore frameReady = VK_NULL_HANDLE,
+                           size_t* reservedPosts = nullptr,
+                           bool* admissionBusy = nullptr,
+                           bool* transientFailure = nullptr) {
     g.lastSubmittedBlitFence=VK_NULL_HANDLE;
     if (admissionBusy != nullptr) *admissionBusy = false;
+    if (transientFailure != nullptr) *transientFailure = false;
     // Note: Called with g.mu held from blitOutputToWindow.
-    if (g.swap.swapchain == VK_NULL_HANDLE) return false;
+    if (g.swap.swapchain == VK_NULL_HANDLE) {
+        if (transientFailure != nullptr) *transientFailure = true;
+        return false;
+    }
     if (src.image == VK_NULL_HANDLE) return false;
     if (g.swap.outOfDate) {
-        if (!createSwapchain()) return false;
+        if (transientFailure != nullptr) *transientFailure = true;
+        return false; // Rebuild at the next frame boundary, before reserving a pair.
     }
 
-    if (g.swap.acquireSems.empty()) return false;
+    if (g.swap.acquireSems.empty()) {
+        if (transientFailure != nullptr) *transientFailure = true;
+        return false;
+    }
 
-    // Admission happens before vkAcquireNextImageKHR.  The old asynchronous
-    // path could enqueue a full swapchain of images whose blits were waiting
-    // on cross-device SYNC_FDs; the present queue then had no free image with
-    // which to recover. Reserve one image for SurfaceFlinger/recovery; four
-    // admitted jobs are required for the 4x path on a five-image swapchain. In
-    // steady state this is lock-only and does not serialize frame generation.
+    // Every asynchronous WSI post consumes a token reserved for the complete
+    // source-frame pair before framegen dispatch. No late per-image admission.
     if (g.vk.hasDedicatedPresentQueue && g.presentThread.joinable()) {
-        const size_t imageCount = g.swap.images.size();
-        const size_t admissionLimit = wsiAdmissionLimit(imageCount,
-            g.queueDepth.load(std::memory_order_relaxed), g.outputs.size() + 1);
-        std::unique_lock<std::mutex> lock(g.presentMu);
-        const bool admitted = g.presentCv.wait_for(lock, std::chrono::milliseconds(2), [&] {
-            return g.presentStopRequested || g.presentOutstanding < admissionLimit;
-        });
-        if (!admitted || g.presentStopRequested) {
-            static std::atomic<uint64_t> admissionMisses{0};
-            const uint64_t miss = admissionMisses.fetch_add(1, std::memory_order_relaxed) + 1;
-            if (miss == 1 || miss % 120 == 0)
-                LOGW("WSI_ADMISSION_BUSY: outstanding=%zu limit=%zu miss=%llu",
-                     g.presentOutstanding, admissionLimit,
-                     static_cast<unsigned long long>(miss));
+        if (reservedPosts == nullptr || *reservedPosts == 0) {
             if (admissionBusy != nullptr) *admissionBusy = true;
+            if (transientFailure != nullptr) *transientFailure = true;
+            LOGW("WSI_RESERVATION_MISSING: refusing unreserved swapchain post");
+            return false;
+        }
+        std::lock_guard<std::mutex> lock(g.presentMu);
+        if (g.presentStopRequested || g.presentReserved == 0) {
+            if (admissionBusy != nullptr) *admissionBusy = true;
+            if (transientFailure != nullptr) *transientFailure = true;
             return false;
         }
     }
@@ -1382,7 +1467,10 @@ bool blitOutputToSwapchain(const AhbImage &src, VkSemaphore frameReady = VK_NULL
     // image without a matching queuePresent.
     VkCommandBuffer cb = VK_NULL_HANDLE;
     VkFence fence = VK_NULL_HANDLE;
-    if (!acquireCommandRing(g.vk, cb, fence)) return false;
+    if (!acquireCommandRing(g.vk, cb, fence)) {
+        if (transientFailure != nullptr) *transientFailure = true;
+        return false;
+    }
     // acquireCommandRing waited for this fence's previous submission, so any
     // one-shot imported semaphores owned by that use can now be destroyed.
     if (auto it=g.deferredSyncSemaphores.find(fence); it!=g.deferredSyncSemaphores.end()) {
@@ -1430,9 +1518,11 @@ bool blitOutputToSwapchain(const AhbImage &src, VkSemaphore frameReady = VK_NULL
         std::chrono::nanoseconds>(tAcquireEnd - tAcquireStart).count());
     if (ar == VK_ERROR_OUT_OF_DATE_KHR) {
         g.swap.outOfDate = true;
+        if (transientFailure != nullptr) *transientFailure = true;
         return false;
     }
     if (ar == VK_TIMEOUT || ar == VK_NOT_READY) {
+        if (transientFailure != nullptr) *transientFailure = true;
         ++g.swap.acquireTimeouts;
         LOGW("WSI acquire not ready rc=%d waited=%.2fms timeouts=%llu",
              (int)ar, acquireNs / 1e6,
@@ -1449,10 +1539,12 @@ bool blitOutputToSwapchain(const AhbImage &src, VkSemaphore frameReady = VK_NULL
                  static_cast<unsigned long long>(recovered));
     }
     if (ar != VK_SUCCESS && ar != VK_SUBOPTIMAL_KHR) {
+        if (transientFailure != nullptr) *transientFailure = true;
         LOGW("vkAcquireNextImageKHR returned %d", (int)ar);
         return false;
     }
     if (imageIdx >= g.swap.images.size()) {
+        if (transientFailure != nullptr) *transientFailure = true;
         LOGW("vkAcquireNextImageKHR returned OOB index %u (size %zu)", imageIdx, g.swap.images.size());
         g.swap.outOfDate = true;
         return false;
@@ -1462,6 +1554,7 @@ bool blitOutputToSwapchain(const AhbImage &src, VkSemaphore frameReady = VK_NULL
         .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
     };
     if (g.vk.fn.vkBeginCommandBuffer(cb, &bi) != VK_SUCCESS) {
+        if (transientFailure != nullptr) *transientFailure = true;
         LOGW("WSI command begin failed after image acquire; recreating swapchain");
         g.swap.outOfDate = true;
         return false;
@@ -1568,6 +1661,7 @@ bool blitOutputToSwapchain(const AhbImage &src, VkSemaphore frameReady = VK_NULL
         0, 0, nullptr, 0, nullptr, 2, post);
 
     if (g.vk.fn.vkEndCommandBuffer(cb) != VK_SUCCESS) {
+        if (transientFailure != nullptr) *transientFailure = true;
         LOGW("WSI command end failed after image acquire; recreating swapchain");
         g.swap.outOfDate = true;
         return false;
@@ -1591,6 +1685,7 @@ bool blitOutputToSwapchain(const AhbImage &src, VkSemaphore frameReady = VK_NULL
     };
     const auto tSubmitStart = State::Clock::now();
     if (g.vk.fn.vkQueueSubmit(g.vk.computeQueue, 1, &si, fence) != VK_SUCCESS) {
+        if (transientFailure != nullptr) *transientFailure = true;
         LOGW("vkQueueSubmit(swapchain blit) failed; recreating swapchain");
         g.swap.outOfDate = true;
         return false;
@@ -1619,6 +1714,8 @@ bool blitOutputToSwapchain(const AhbImage &src, VkSemaphore frameReady = VK_NULL
     if (g.vk.hasDedicatedPresentQueue && g.presentThread.joinable()) {
         {
             std::lock_guard<std::mutex> lock(g.presentMu);
+            if (g.presentReserved > 0) --g.presentReserved;
+            if (reservedPosts != nullptr && *reservedPosts > 0) --(*reservedPosts);
             g.presentJobs.push_back({g.swap.swapchain, renderSem, imageIdx, State::Clock::now()});
             ++g.presentOutstanding;
         }
@@ -2254,9 +2351,16 @@ bool createFramegenContext() {
 // shader first, then THAT AHB goes through either path above.
 bool blitOutputToWindow(const AhbImage &out, bool allowGpuPost = true,
                         VkSemaphore frameReady = VK_NULL_HANDLE,
-                        bool* admissionBusy = nullptr) {
+                        size_t* reservedPosts = nullptr,
+                        bool* admissionBusy = nullptr,
+                        bool* transientFailure = nullptr) {
     if (admissionBusy != nullptr) *admissionBusy = false;
-    if (g.outWindow == nullptr || out.ahb == nullptr) return false;
+    if (transientFailure != nullptr) *transientFailure = false;
+    if (g.outWindow == nullptr) {
+        if (transientFailure != nullptr) *transientFailure = true;
+        return false;
+    }
+    if (out.ahb == nullptr) return false;
 
     if (allowGpuPost && gpuWantsPostLsfg()) {
         noteGpuShaderPassPending();
@@ -2271,8 +2375,9 @@ bool blitOutputToWindow(const AhbImage &out, bool allowGpuPost = true,
         };
         if (ensureGpuPostImage(scaledW, scaledH) &&
                 g.gpuPost.process(g.vk, out, g.gpuPostImage, gpuCfg)) {
-            blitOutputToWindow(g.gpuPostImage, false);
-            return true;
+            if (blitOutputToWindow(g.gpuPostImage, false, VK_NULL_HANDLE, reservedPosts,
+                                   admissionBusy, transientFailure)) return true;
+            LOGW("GPU post output submit failed; retrying direct output path");
         }
         LOGW("GPU post-process failed; falling back to direct overlay blit");
     }
@@ -2300,7 +2405,8 @@ bool blitOutputToWindow(const AhbImage &out, bool allowGpuPost = true,
             }
         }
         if (g.swap.swapchain != VK_NULL_HANDLE) {
-            if (blitOutputToSwapchain(out, frameReady, admissionBusy)) return true;
+            if (blitOutputToSwapchain(out, frameReady, reservedPosts,
+                                       admissionBusy, transientFailure)) return true;
             // On OUT_OF_DATE we marked swap.outOfDate; next frame triggers
             // the recreate above. No need to fall through ??the missed frame
             // costs 16 ms at worst, and forcing a CPU lock now would conflict
@@ -2580,6 +2686,8 @@ void workerThread() {
         int64_t totalNs   = 0;
         int64_t queueNs   = 0;
         int64_t captureToSubmitNs = 0;
+        int64_t captureToRealSubmitNs = 0;
+        uint32_t realSubmitCount = 0;
         uint32_t blitCount = 0;
         uint32_t samples  = 0;
     } prof{};
@@ -2660,8 +2768,20 @@ void workerThread() {
         }
         retireCompletedDirectSources();
         const auto frameWorkStartedAt = State::Clock::now();
-        prof.queueNs += std::chrono::duration_cast<std::chrono::nanoseconds>(
+        const auto nativeQueueWaitNs = std::chrono::duration_cast<std::chrono::nanoseconds>(
             frameWorkStartedAt - pendingFrame.queuedAt).count();
+        prof.queueNs += nativeQueueWaitNs;
+        const uint64_t workerDiag = g.captureWorkerDiagCount.fetch_add(1, std::memory_order_relaxed) + 1;
+        if (workerDiag <= 12 || workerDiag % 120 == 0) {
+            const int64_t workerNowNs = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                frameWorkStartedAt.time_since_epoch()).count();
+            const int64_t sourceAgeNs = pendingFrame.captureTimestampNs > 0
+                ? workerNowNs - pendingFrame.captureTimestampNs : -1;
+            LOGI("CAPTURE_WORKER_DIAG #%llu sourceToWorkerUs=%lld nativeQueueUs=%lld",
+                 static_cast<unsigned long long>(workerDiag),
+                 static_cast<long long>(sourceAgeNs > 0 ? sourceAgeNs / 1000 : -1),
+                 static_cast<long long>(nativeQueueWaitNs / 1000));
+        }
         AHardwareBuffer *ahb = pendingFrame.ahb;
         if (ahb == nullptr) continue;
 
@@ -2686,6 +2806,13 @@ void workerThread() {
         // moving objects like a head or torso.
         const int newSlot = (g.presentsDone % 2 == 0) ? 0 : 1;
         const int prevSlot = 1 - newSlot;
+        if (g.swap.swapchain == VK_NULL_HANDLE || g.swap.outOfDate) {
+            const size_t needed = (g.framegenCtxId >= 0 &&
+                !g.bypass.load(std::memory_order_relaxed) &&
+                !g.framegenAutoDisabled.load(std::memory_order_relaxed))
+                ? g.outputs.size() + 1u : 1u;
+            ensureWsiReadyForFrame(needed);
+        }
         bool directCapture = pendingFrame.imageLease &&
             g.framesCopied >= 2 && g.directCaptureAhbEnabled &&
             g.framegenCtxId>=0 && !g.bypass.load(std::memory_order_relaxed) &&
@@ -2869,6 +2996,26 @@ void workerThread() {
         const bool runFramegen = g.framegenCtxId >= 0
                                  && !g.bypass.load(std::memory_order_relaxed)
                                  && !g.framegenAutoDisabled.load(std::memory_order_relaxed);
+        WsiReservation wsiReservation{};
+        const bool batchWsiActive = g.swap.swapchain != VK_NULL_HANDLE &&
+            g.vk.hasDedicatedPresentQueue && g.presentThread.joinable() &&
+            !g.npuPostProcessing && !g.cpuPostProcessing;
+        if (batchWsiActive) {
+            const size_t postsNeeded = runFramegen
+                ? (suppressGeneratedFrames ? 1u : g.outputs.size() + 1u)
+                : 1u;
+            if (!reserveWsiPosts(postsNeeded, wsiReservation.remaining)) {
+                if (directCapture) {
+                    if (producerFenceFd >= 0) ::close(producerFenceFd);
+                    destroyAhbImage(g.vk, src);
+                    if (ahb != nullptr) AHardwareBuffer_release(ahb);
+                    src = {};
+                    ahb = nullptr;
+                }
+                LOGW("WSI_PAIR_SKIPPED: no complete output-pair capacity; framegen dispatch skipped");
+                continue;
+            }
+        }
         if (runFramegen) {
             ExternalPresentResult externalPresent{};
             try {
@@ -2969,10 +3116,14 @@ void workerThread() {
             // calls ??excludes pacing sleep_until() time, which is idle, not
             // work. Reset each iteration; consumed by the profile logger below.
             int64_t blitWorkNsThisFrame = 0;
+            VkFence lastFramegenOutputFence = VK_NULL_HANDLE;
+            bool directRealPostTransientFailure = false;
             auto timedBlit = [&blitWorkNsThisFrame, &pendingFrame, &prof,
-                              &lastOutputPostStartedAt](const AhbImage &out,
+                              &lastOutputPostStartedAt, &lastFramegenOutputFence](const AhbImage &out,
                                                         VkSemaphore ready,
-                                                        bool* admissionBusy) {
+                                                        size_t* reservedPosts,
+                                                        bool* admissionBusy,
+                                                        bool* transientFailure) {
                 const int capHz=g.targetFpsCapHz.load(std::memory_order_relaxed);
                 // Vulkan FIFO already enforces vsync and bounded backpressure.
                 // A second CPU-side 8.33 ms wait (for 120 Hz) serialized the
@@ -2981,9 +3132,12 @@ void workerThread() {
                 // user explicitly requests a rate below the display refresh.
                 const bool activeWsi = g.swap.swapchain != VK_NULL_HANDLE &&
                     !g.swap.disabledForSession && !g.npuPostProcessing &&
-                    !g.cpuPostProcessing && !g.gpuPostProcessing;
+                    !g.cpuPostProcessing;
+                const bool dedicatedPresentPacing = activeWsi &&
+                    g.vk.hasDedicatedPresentQueue && g.presentThread.joinable();
                 const bool softwarePacing = shouldSoftwarePaceOutput(
-                    capHz, g.vsyncPeriodNs.load(std::memory_order_relaxed), activeWsi);
+                    capHz, g.vsyncPeriodNs.load(std::memory_order_relaxed),
+                    activeWsi, dedicatedPresentPacing);
                 if(softwarePacing && lastOutputPostStartedAt!=State::Clock::time_point{}) {
                     const auto minGap=std::chrono::nanoseconds(
                         1'000'000'000LL/static_cast<int64_t>(capHz));
@@ -2994,17 +3148,21 @@ void workerThread() {
                 // here would add blit/present work on top of the frame period
                 // and turn a 120 Hz cap into roughly 112 Hz on this device.
                 lastOutputPostStartedAt=t0;
-                const bool posted=blitOutputToWindow(out,true,ready,admissionBusy);
+                const bool posted=blitOutputToWindow(out,true,ready,reservedPosts,
+                                                        admissionBusy,transientFailure);
                 const auto t1 = State::Clock::now();
                 blitWorkNsThisFrame += std::chrono::duration_cast<
                     std::chrono::nanoseconds>(t1 - t0).count();
 
-                const uint64_t postTimeNs = std::chrono::duration_cast<std::chrono::nanoseconds>(
-                    t1.time_since_epoch()).count();
-                if (postTimeNs > pendingFrame.captureTimestampNs) {
-                    prof.captureToSubmitNs += (postTimeNs - pendingFrame.captureTimestampNs);
+                if (posted) {
+                    const uint64_t postTimeNs = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                        t1.time_since_epoch()).count();
+                    if (postTimeNs > pendingFrame.captureTimestampNs)
+                        prof.captureToSubmitNs += (postTimeNs - pendingFrame.captureTimestampNs);
+                    if (ready != VK_NULL_HANDLE && g.lastSubmittedBlitFence != VK_NULL_HANDLE)
+                        lastFramegenOutputFence = g.lastSubmittedBlitFence;
+                    prof.blitCount++;
                 }
-                prof.blitCount++;
                 return posted;
             };
 
@@ -3025,10 +3183,26 @@ void workerThread() {
             };
 
             auto timedBlitReal = [&]() {
-                if(!directCapture) return timedBlit(g.inSlot[newSlot],VK_NULL_HANDLE,nullptr);
+                auto recordRealSubmit = [&]() {
+                    const int64_t submitNs = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                        State::Clock::now().time_since_epoch()).count();
+                    if (submitNs > pendingFrame.captureTimestampNs) {
+                        prof.captureToRealSubmitNs += submitNs - pendingFrame.captureTimestampNs;
+                        ++prof.realSubmitCount;
+                    }
+                };
+                if(!directCapture) {
+                    const bool copiedPosted = timedBlit(g.inSlot[newSlot],VK_NULL_HANDLE,
+                        &wsiReservation.remaining,nullptr,nullptr);
+                    if (copiedPosted) recordRealSubmit();
+                    return copiedPosted;
+                }
                 bool wsiAdmissionBusy = false;
-                const bool posted=timedBlit(src,VK_NULL_HANDLE,&wsiAdmissionBusy);
+                bool wsiTransientFailure = false;
+                const bool posted=timedBlit(src,VK_NULL_HANDLE,&wsiReservation.remaining,
+                                             &wsiAdmissionBusy,&wsiTransientFailure);
                 const VkFence fence=g.lastSubmittedBlitFence;
+                if (posted) recordRealSubmit();
                 if(posted && fence!=VK_NULL_HANDLE) {
                     g.deferredDirectSources[fence].push_back(
                         State::DeferredDirectSource{
@@ -3043,18 +3217,11 @@ void workerThread() {
                     g.previousDirectImageLease = pendingFrame.imageLease;
                     src={};
                     ahb=nullptr;
-                } else if (wsiAdmissionBusy) {
-                    // A full WSI admission window is transient output backpressure,
-                    // not evidence that Direct AHB import/presentation is broken.
-                    // Framegen output semaphores have been consumed or retired by
-                    // the output loop before the real frame reaches this point.
-                    // Keep the current Image leased as the next dynamic input history.
-                    g.previousDirectImageLease = pendingFrame.imageLease;
-                    destroyAhbImage(g.vk,src);
-                    if(ahb!=nullptr) AHardwareBuffer_release(ahb);
-                    src={};
-                    ahb=nullptr;
-                    LOGW("DIRECT_AHB_OUTPUT_BACKPRESSURE: real-frame post skipped; Direct AHB remains enabled");
+                } else if (wsiAdmissionBusy || wsiTransientFailure) {
+                    // Keep both current and previous leases until the framegen
+                    // output semaphore/fence proves that the dynamic input is idle.
+                    directRealPostTransientFailure = true;
+                    LOGW("DIRECT_AHB_REAL_POST_DEFERRED: transient WSI failure; retaining source leases");
                 } else {
                     LOGW("DIRECT_AHB_PRESENT_DIAG posted=%d fence=%p srcImage=%p swapchain=%p",
                          posted ? 1 : 0, reinterpret_cast<void*>(fence),
@@ -3232,7 +3399,7 @@ void workerThread() {
                     g.targetFpsCapHz.load(std::memory_order_relaxed) > 0;
                 const bool activeWsi = g.swap.swapchain != VK_NULL_HANDLE &&
                     !g.swap.disabledForSession && !g.npuPostProcessing &&
-                    !g.cpuPostProcessing && !g.gpuPostProcessing;
+                    !g.cpuPostProcessing;
                 auto deadline = now;
                 // Track the time of the most recent unlockAndPost so the
                 // vsync-aligned sleep knows whether a pending deadline would
@@ -3246,12 +3413,12 @@ void workerThread() {
                     // gap BEFORE the next blit instead.
                     VkSemaphore ready=outputIndex<externalPresent.outputs.size()
                         ?externalPresent.outputs[outputIndex]:VK_NULL_HANDLE;
-                    if(timedBlit(g.outputs[outputIndex],ready,nullptr)) {
+                    if(timedBlit(g.outputs[outputIndex],ready,&wsiReservation.remaining,nullptr,nullptr)) {
                         if(outputIndex<externalPresent.outputs.size())
                             externalPresent.outputs[outputIndex]=VK_NULL_HANDLE;
                     } else if(ready!=VK_NULL_HANDLE) {
                         fallBackAsyncOutputs(outputIndex);
-                        timedBlit(g.outputs[outputIndex],VK_NULL_HANDLE,nullptr);
+                        timedBlit(g.outputs[outputIndex],VK_NULL_HANDLE,&wsiReservation.remaining,nullptr,nullptr);
                     }
                     lastPostedAt = State::Clock::now();
                     deadline += step;
@@ -3269,12 +3436,12 @@ void workerThread() {
                 for(size_t outputIndex=0;outputIndex<g.outputs.size();++outputIndex) {
                     VkSemaphore ready=outputIndex<externalPresent.outputs.size()
                         ?externalPresent.outputs[outputIndex]:VK_NULL_HANDLE;
-                    if(timedBlit(g.outputs[outputIndex],ready,nullptr)) {
+                    if(timedBlit(g.outputs[outputIndex],ready,&wsiReservation.remaining,nullptr,nullptr)) {
                         if(outputIndex<externalPresent.outputs.size())
                             externalPresent.outputs[outputIndex]=VK_NULL_HANDLE;
                     } else if(ready!=VK_NULL_HANDLE) {
                         fallBackAsyncOutputs(outputIndex);
-                        timedBlit(g.outputs[outputIndex],VK_NULL_HANDLE,nullptr);
+                        timedBlit(g.outputs[outputIndex],VK_NULL_HANDLE,&wsiReservation.remaining,nullptr,nullptr);
                     }
                 }
                 timedBlitReal();
@@ -3286,7 +3453,40 @@ void workerThread() {
                     leftovers.push_back(sem);
                     sem=VK_NULL_HANDLE;
                 }
-                if(!leftovers.empty()) waitImportedSemaphores(leftovers);
+                if(!leftovers.empty() && !waitImportedSemaphores(leftovers)) {
+                    if(g.performanceMode) LSFG_3_1P::waitIdle();
+                    else LSFG_3_1::waitIdle();
+                    LOGW("ASYNC_OUTPUT_RETIRE_FALLBACK: waitIdle used after leftover semaphore wait failed");
+                }
+            }
+
+            if (directCapture && ahb != nullptr && directRealPostTransientFailure) {
+                if (lastFramegenOutputFence != VK_NULL_HANDLE) {
+                    g.deferredDirectSources[lastFramegenOutputFence].push_back(
+                        State::DeferredDirectSource{
+                            .image=src,
+                            .queueRef=ahb,
+                            .currentLease=pendingFrame.imageLease,
+                            .previousLease=g.previousDirectImageLease});
+                    g.hasDeferredDirectSources.store(true, std::memory_order_release);
+                    g.previousDirectImageLease = pendingFrame.imageLease;
+                    src = {};
+                    ahb = nullptr;
+                } else {
+                    // With no host output fence, synchronously retire framegen
+                    // before releasing the old input lease. This is the rare
+                    // failure path; the steady-state path remains fence-driven.
+                    try {
+                        if(g.performanceMode) LSFG_3_1P::waitIdle();
+                        else LSFG_3_1::waitIdle();
+                    } catch (...) {}
+                    g.previousDirectImageLease = pendingFrame.imageLease;
+                    destroyAhbImage(g.vk, src);
+                    AHardwareBuffer_release(ahb);
+                    src = {};
+                    ahb = nullptr;
+                }
+                LOGW("DIRECT_AHB_KEPT_AFTER_TRANSIENT_WSI: direct capture remains active");
             }
 
             // A direct-input attempt that fell back before WSI presentation
@@ -3321,9 +3521,10 @@ void workerThread() {
                 const double avgWallEndMs  = (prof.totalNs    / n) / 1'000'000.0;
                 const double avgQueueMs    = (prof.queueNs    / n) / 1'000'000.0;
                 const double avgCaptureToSubmitMs  = prof.blitCount > 0 ? (prof.captureToSubmitNs / static_cast<double>(prof.blitCount)) / 1'000'000.0 : 0.0;
+                const double avgCaptureToRealSubmitMs = prof.realSubmitCount > 0 ? (prof.captureToRealSubmitNs / static_cast<double>(prof.realSubmitCount)) / 1'000'000.0 : 0.0;
                 const uint64_t hits = g.cacheHits.exchange(0, std::memory_order_relaxed);
                 const uint64_t misses = g.cacheMisses.exchange(0, std::memory_order_relaxed);
-                LOGW("frame profile (avg over %u): copy=%.2fms present=%.2fms waitIdle=%.2fms blitWork=%.2fms wallEnd=%.2fms queue=%.2fms captureToSubmit=%.2fms cache_hits=%llu cache_misses=%llu (mult=%d)",
+                LOGW("frame profile (avg over %u): copy=%.2fms present=%.2fms waitIdle=%.2fms blitWork=%.2fms wallEnd=%.2fms queue=%.2fms captureToAnySubmit=%.2fms captureToRealSubmit=%.2fms realSubmits=%u cache_hits=%llu cache_misses=%llu (mult=%d)",
                      prof.samples,
                      (prof.copyNs / n)     / 1'000'000.0,
                      (prof.presentNs / n)  / 1'000'000.0,
@@ -3332,6 +3533,8 @@ void workerThread() {
                      avgWallEndMs,
                      avgQueueMs,
                      avgCaptureToSubmitMs,
+                     avgCaptureToRealSubmitMs,
+                     prof.realSubmitCount,
                      static_cast<unsigned long long>(hits),
                      static_cast<unsigned long long>(misses),
                      g.multiplier);
@@ -3354,7 +3557,8 @@ void workerThread() {
             // the overlay still shows live frames at capture rate. The total-FPS
             // counter stays equal to the real-FPS counter because we don't
             // increment generatedFrames here.
-            blitOutputToWindow(g.inSlot[newSlot]);
+            blitOutputToWindow(g.inSlot[newSlot],true,VK_NULL_HANDLE,
+                               &wsiReservation.remaining,nullptr,nullptr);
         }
 
 

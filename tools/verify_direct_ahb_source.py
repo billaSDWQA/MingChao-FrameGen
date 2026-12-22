@@ -34,12 +34,20 @@ for needle in checks:
     if needle not in blob:
         raise AssertionError(f'missing invariant: {needle}')
 print(f'PASS: {len(checks)} source invariants (NOT NDK build or device testing)')
-# A WSI admission timeout is transient backpressure, not a Direct-AHB failure.
+# WSI admission is reserved for the complete generated+real pair before LSFG.
 render = next(v for k,v in files.items() if k.endswith('lsfg_render_loop.cpp'))
-assert 'bool* admissionBusy = nullptr' in render
-assert 'if (admissionBusy != nullptr) *admissionBusy = true;' in render
-busy=render.split('} else if (wsiAdmissionBusy) {',1)[1].split('} else {',1)[0]
-assert 'g.previousDirectImageLease = pendingFrame.imageLease;' in busy
-assert 'DIRECT_AHB_OUTPUT_BACKPRESSURE' in busy
-assert 'directCaptureAhbEnabled=false' not in busy
-print('PASS: WSI admission backpressure no longer disables Direct AHB')
+assert 'bool reserveWsiPosts(size_t count, size_t& reserved)' in render
+assert 'presentOutstanding + g.presentReserved + count' in render or 'g.presentOutstanding, g.presentReserved, count' in render
+assert 'canReserveWsiBatch' in render
+assert 'WSI_PAIR_SKIPPED' in render
+assert 'reservedPosts != nullptr && *reservedPosts > 0' in render
+# Transient WSI failures retain both ImageReader leases until an output fence retires.
+transient=render.split('} else if (wsiAdmissionBusy || wsiTransientFailure) {',1)[1].split('} else {',1)[0]
+assert 'directRealPostTransientFailure = true;' in transient
+assert 'directCaptureAhbEnabled=false' not in transient
+assert 'g.deferredDirectSources[lastFramegenOutputFence]' in render
+# Capture callback diagnostics must be visible in Logcat, not only the in-app note buffer.
+service=next(v for k,v in files.items() if k.endswith('NativeLsfgService.java'))
+assert 'Log.i("MotionStrideCapture", diag);' in service
+assert 'System.nanoTime()' in service
+print('PASS: pair admission, transient lease retirement, and Logcat capture diagnostics')

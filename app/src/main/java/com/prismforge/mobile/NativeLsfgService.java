@@ -29,6 +29,7 @@ import android.os.PowerManager;
 import android.os.Parcel;
 import android.os.ParcelFileDescriptor;
 import android.os.SystemClock;
+import android.util.Log;
 import android.view.Surface;
 import com.frameflow.s25.session.NativeBridge;
 
@@ -345,13 +346,13 @@ public final class NativeLsfgService extends Service {
             HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE |
             HardwareBuffer.USAGE_GPU_COLOR_OUTPUT);
         reader.setOnImageAvailableListener(r -> {
-            final long callbackStartNs = SystemClock.elapsedRealtimeNanos();
+            final long callbackStartNs = System.nanoTime();
             Image img = null;
             try {
                 // No growing image queue while native shaders initialize.
                 img = r.acquireLatestImage();
                 if (img == null || stopping) return;
-                final long acquiredNs = SystemClock.elapsedRealtimeNanos();
+                final long acquiredNs = System.nanoTime();
                 final long producerTimestampNs = img.getTimestamp();
                 inputFrames++;
                 boolean eligible = nativeReady && nativeRevision == captureRevision &&
@@ -382,17 +383,19 @@ public final class NativeLsfgService extends Service {
                             } else nativeBridge.pushFrame(hb, cadence.timestampNs);
                         } finally { hb.close(); }
                     } else NativeLsfgStats.frame(false);
-                    final long handedOffNs = SystemClock.elapsedRealtimeNanos();
+                    final long handedOffNs = System.nanoTime();
                     final long diagIndex = ++captureDiagCount;
                     if (diagIndex <= 12 || diagIndex % 120 == 0) {
                         final long producerToCallbackUs = producerTimestampNs > 0
                             ? (callbackStartNs - producerTimestampNs) / 1000L : -1L;
                         final long acquireUs = (acquiredNs - callbackStartNs) / 1000L;
                         final long handoffUs = (handedOffNs - acquiredNs) / 1000L;
-                        NativeLsfgStats.note("CAPTURE_PATH_DIAG #" + diagIndex +
+                        final String diag = "CAPTURE_PATH_DIAG #" + diagIndex +
                             " producerToCallbackUs=" + producerToCallbackUs +
                             " acquireUs=" + acquireUs + " handoffUs=" + handoffUs +
-                            " timestampNs=" + producerTimestampNs);
+                            " timestampNs=" + producerTimestampNs;
+                        NativeLsfgStats.note(diag);
+                        Log.i("MotionStrideCapture", diag);
                     }
                     long nowMs = SystemClock.elapsedRealtime();
                     if (nowMs - lastCadenceReportMs >= 1200L) {
