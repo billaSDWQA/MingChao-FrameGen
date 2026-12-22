@@ -2,7 +2,7 @@
 
 面向 Android 的即時遊戲補幀研究與實作，首要目標是《鳴潮》與 Samsung Galaxy A55 5G（SM-A5560、Exynos 1480 / Xclipse 530、Android 17 / One UI 9、非 Root）。
 
-> **目前狀態：原始程式碼與參考專案已匯入；低延遲改造第一輪已提交，尚未完成 Android 編譯與 A55 實機驗證。** 本專案不使用舊 APK 作為開發基礎。
+> **目前狀態：原始程式碼與參考專案已匯入；第一輪低延遲改造已提交；Android CMake/Gradle CI 已成功產出 arm64-v8a debug APK。Galaxy A55 實機延遲與穩定性尚未驗證。** 本專案不使用舊 APK 作為開發基礎。
 
 ## 原始碼基礎
 
